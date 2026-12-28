@@ -41,4 +41,42 @@
     <!-- Service Notification -->
     <string name="notification_title_format">GPS Tracking active (t1=%1$ds, t2=%2$ds)</string>
     <string name="notification_action_stop">Stop</string>
+
+    <!-- Map -->
+    <string name="btn_map">MAP</string>
+    <string name="map_layer_offline">Map</string>
+    <string name="map_layer_satellite">Satellite</string>
+    <string name="map_locate">My location</string>
+    <string name="map_download_title">Map of Slovenia</string>
+    <string name="map_download_question">Download the map of Slovenia for offline use (%1$d MB)?</string>
+    <string name="map_download">Download</string>
+    <string name="map_download_progress">Map download: %1$d %%</string>
+    <string name="map_paths_progress">Computing usual paths: %1$d %%</string>
+    <string name="map_credit_satellite">Esri, Maxar, Earthstar Geographics</string>
+    <string name="map_credit_offline">© OpenStreetMap, Mapsforge</string>
+
+    <!-- Izven poti in križišča -->
+    <string name="off_path_start">Off path</string>
+    <string name="off_path_stop">■ Stop off path</string>
+    <string name="off_path_needs_tracking">Start tracking first.</string>
+    <string name="segment_question">What is the path like?</string>
+    <string name="segment_auto_ended">You reached a known path at %1$s. What was the way there like?</string>
+    <string name="segment_discard">Do not save</string>
+    <string name="segment_empty">There are no measurements for this segment.</string>
+    <string name="segment_notification">Off-path segment finished. Choose its colour.</string>
+    <string name="path_blue">Usual path</string>
+    <string name="path_green">Off path, very easy to walk</string>
+    <string name="path_yellow">Slightly harder to walk</string>
+    <string name="path_orange">Hard to walk</string>
+    <string name="path_red">Very hard to walk</string>
+    <string name="path_danger">Potentially dangerous, do not go again</string>
+    <string name="path_dashed">Walkable only part of the year (dashed)</string>
+    <string name="vertex_open_here">An unexplored path branches off here</string>
+    <string name="vertex_question">Have you now explored all the paths you intend to map from this junction?</string>
+    <string name="vertex_mark_question">Does a path you still intend to explore branch off here?</string>
+    <string name="vertex_no_position">Position is not known yet.</string>
+    <string name="yes">Yes</string>
+    <string name="no">No</string>
+    <string name="questions_channel">Path questions</string>
+    <string name="map_credit_roads">Roads: © OpenStreetMap</string>
 </resources>

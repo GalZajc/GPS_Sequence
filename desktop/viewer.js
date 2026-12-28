@@ -42,16 +42,21 @@ let dragInitialTStart = 0;
 let dragInitialTEnd = 0;
 let didDragMove = false;
 
-// Intervali dejanskega gibanja
+// Intervali dejanskega gibanja in topološki graf poti
 let movementIntervals = [];
 let showMovementIntervals = true;
 let movementWindowMs = 5 * 60 * 1000; // 5 minut
 let movementDistM = 30; // 30 metrov
 let snapDistancePx = 15; // Privzeta razdalja magnetnega privlačenja v pikslih (0 = izklopljeno)
+let currentGraph = null;
+let shownPathParts = []; // narisani deli poti: { edge, coords }
+let useGraphBundling = true;
+let showGraphVertices = true;
 
 // Kartografski objekti
 let activePolyline = null;
 let futurePolyline = null;
+let graphVerticesLayer = null;
 let currentMarker = null;
 let proximityMarker = null;
 let startMarker = null; // Pika v času OD (v okenskem načinu)
@@ -101,6 +106,8 @@ const I18N = {
     lbl_timeline_opacity: "Prosojnost časovnice:",
     lbl_pin_timeline: "Časovnica vedno vidna",
     sec_rendering: "RENDERIRANJE IN SLED",
+    lbl_use_graph: "Pametno združevanje poti (Graf)",
+    lbl_show_vertices: "Prikaži vozlišča grafa (križišča)",
     lbl_max_points: "Maks. točk (proti štekanju):",
     opt_pts_1k: "1.000 točk",
     opt_pts_3k: "3.000 točk",
@@ -185,6 +192,25 @@ const I18N = {
     toast_limit_pts: "Omejitev:",
     toast_all_pts: "Prikaz: Vse točke",
     toast_clipboard_copied: "Skopirano v odložišče!",
+    toast_edit_failed: "Popravek ni shranjen:",
+    path_blue: "Običajna pot",
+    path_green: "Izven poti, zelo lahko pohodna",
+    path_yellow: "Malo težje pohodna",
+    path_orange: "Težko pohodna",
+    path_red: "Zelo težko pohodna",
+    path_danger: "Potencialno nevarna, ne hodi več",
+    path_dashed: "Pohodna samo del leta (črtkano)",
+    path_delete: "Izbriši lažno pot (Delete)",
+    vertex_open: "Tu so še neraziskane poti",
+    vertex_open_here: "Tu se odcepi neraziskana pot",
+    vertex_done: "Vse poti od tod so raziskane",
+    tool_draw: "Doriši manjkajočo pot: povleci od poti do poti (R)",
+    tool_erase: "Radirka: povleci po delu poti (E)",
+    sc_k_click: "Klik na pot",
+    sc_d_click: "Barva, črtkano, izbris",
+    sc_d_draw: "Doriši pot",
+    sc_d_erase: "Radirka",
+    sc_d_undo: "Razveljavi / uveljavi popravek",
     display_range: "Prikaz:",
     time_axis: "Časovna os:"
   },
@@ -208,6 +234,8 @@ const I18N = {
     lbl_timeline_opacity: "Timeline opacity:",
     lbl_pin_timeline: "Pin timeline visible",
     sec_rendering: "RENDERING & TRACK",
+    lbl_use_graph: "Smart path bundling (Graph)",
+    lbl_show_vertices: "Show graph vertices (junctions)",
     lbl_max_points: "Max points (performance):",
     opt_pts_1k: "1,000 points",
     opt_pts_3k: "3,000 points",
@@ -292,6 +320,25 @@ const I18N = {
     toast_limit_pts: "Limit:",
     toast_all_pts: "View: All points",
     toast_clipboard_copied: "Copied to clipboard!",
+    toast_edit_failed: "Edit not saved:",
+    path_blue: "Usual path",
+    path_green: "Off path, very easy to walk",
+    path_yellow: "Slightly harder to walk",
+    path_orange: "Hard to walk",
+    path_red: "Very hard to walk",
+    path_danger: "Potentially dangerous, do not go again",
+    path_dashed: "Walkable only part of the year (dashed)",
+    path_delete: "Delete false path (Delete)",
+    vertex_open: "Unexplored paths start here",
+    vertex_open_here: "An unexplored path branches off here",
+    vertex_done: "All paths from here are explored",
+    tool_draw: "Draw a missing path: drag from path to path (R)",
+    tool_erase: "Eraser: drag along part of a path (E)",
+    sc_k_click: "Click on path",
+    sc_d_click: "Colour, dashed, delete",
+    sc_d_draw: "Draw a path",
+    sc_d_erase: "Eraser",
+    sc_d_undo: "Undo / redo edit",
     display_range: "View:",
     time_axis: "Time axis:"
   }
@@ -429,6 +476,9 @@ function initMap() {
     lineJoin: "round",
     smoothFactor: 0
   }).addTo(map);
+
+  initPathEditor();
+  graphVerticesLayer = L.layerGroup().addTo(map);
 
   currentMarker = L.marker([0, 0], { icon: getVehicleIcon() }).addTo(map);
 
@@ -584,12 +634,44 @@ async function loadTrackList() {
 async function loadTrackFile(filename) {
   if (!filename) return;
   try {
-    const res = await fetch(`/api/track/${encodeURIComponent(filename)}`);
-    if (!res.ok) throw new Error("Napaka pri branju datoteke");
-    const points = await res.json();
-    setGpsPoints(points);
+    const [resTrack, resGraph] = await Promise.all([
+      fetch(`/api/track/${encodeURIComponent(filename)}`),
+      fetch(`/api/graph/${encodeURIComponent(filename)}`).catch(() => null)
+    ]);
+    if (!resTrack.ok) throw new Error("Napaka pri branju datoteke");
+    const points = await resTrack.json();
+    let graphData = null;
+    if (resGraph && resGraph.ok) {
+      try { graphData = await resGraph.json(); } catch (e) {}
+    }
+    setGpsPoints(points, true, graphData);
+    if (graphData && graphData.stale) refreshGraph(filename, points, tStart, tEnd);
   } catch (err) {
     flashCenterIndicator("Napaka pri nalaganju: " + err.message);
+  }
+}
+
+/** Strežnik najprej vrne prejšnji graf; ko je novi izračunan, ga zamenja brez motenja pogleda. */
+let graphRefreshing = false;
+async function refreshGraph(filename, points, shownStart, shownEnd) {
+  if (graphRefreshing) return;
+  graphRefreshing = true;
+  try {
+    const res = await fetch(`/api/graph/${encodeURIComponent(filename)}?wait=1`);
+    if (!res.ok) return;
+    const graph = await res.json();
+    if (tStart === shownStart && tEnd === shownEnd && !pathTool && !pathMenuTarget) {
+      setGpsPoints(points, true, graph);
+    } else {
+      currentGraph = graph;
+      computeMovementIntervals();
+      lastRenderedViewStart = null;
+      lastRenderedVertexSignature = "";
+      updateScrubberPosition();
+    }
+  } catch (e) {
+  } finally {
+    graphRefreshing = false;
   }
 }
 
@@ -602,12 +684,18 @@ async function pollCurrentTrack() {
     if (!res.ok) return;
     const points = await res.json();
     if (points.length !== allPoints.length) {
+      let graphData = currentGraph;
+      try {
+        const resG = await fetch(`/api/graph/${encodeURIComponent(filename)}`);
+        if (resG.ok) graphData = await resG.json();
+      } catch (e) {}
       const wasAtEnd = currentQ >= 0.99;
-      setGpsPoints(points, false);
+      setGpsPoints(points, false, graphData);
       if (wasAtEnd) {
         currentQ = 1.0;
         updateScrubberPosition();
       }
+      if (graphData && graphData.stale) refreshGraph(filename, points, null, null);
     }
   } catch (e) {}
 }
@@ -626,7 +714,8 @@ function downsamplePoints(pts, maxCount) {
   return result;
 }
 
-function setGpsPoints(points, shouldFitBounds = true) {
+function setGpsPoints(points, shouldFitBounds = true, graphData = null) {
+  currentGraph = graphData || null;
   if (!points || points.length === 0) {
     allPoints = [];
     document.getElementById("hudTotalPoints").textContent = "0";
@@ -787,9 +876,18 @@ function updateTimelineVisualLayers() {
   renderTimelineRuler();
 }
 
-function computeMovementIntervals() {
+function computeMovementIntervals(forceClientRecompute = false) {
   movementIntervals = [];
   if (!allPoints || allPoints.length < 2) return;
+
+  // Če imamo predizračunan topološki graf s strežnika in uporabnik ni ročno spreminjal parametrov
+  if (!forceClientRecompute && currentGraph && Array.isArray(currentGraph.movement_intervals) && currentGraph.movement_intervals.length > 0) {
+    movementIntervals = currentGraph.movement_intervals.map(iv => ({
+      start: iv.start,
+      end: iv.end
+    }));
+    return;
+  }
 
   const N = allPoints.length;
   const isMoving = new Uint8Array(N);
@@ -813,6 +911,11 @@ function computeMovementIntervals() {
   let intervalEnd = 0;
 
   for (let i = 0; i < N; i++) {
+    // Če je med zaporednima meritvama vrzel > 15 sekund, prekini interval (npr. izpraznjena baterija)
+    if (i > 0 && inInterval && (allPoints[i].time_ms - allPoints[i - 1].time_ms > 15000)) {
+      inInterval = false;
+      movementIntervals.push({ start: intervalStart, end: intervalEnd });
+    }
     if (isMoving[i]) {
       if (!inInterval) {
         inInterval = true;
@@ -828,23 +931,6 @@ function computeMovementIntervals() {
   }
   if (inInterval) {
     movementIntervals.push({ start: intervalStart, end: intervalEnd });
-  }
-
-  // Združi sosednje intervale z razmikom pod 60 sekund
-  if (movementIntervals.length > 1) {
-    const merged = [];
-    let cur = movementIntervals[0];
-    for (let k = 1; k < movementIntervals.length; k++) {
-      const next = movementIntervals[k];
-      if (next.start - cur.end <= 60000) {
-        cur.end = Math.max(cur.end, next.end);
-      } else {
-        merged.push(cur);
-        cur = next;
-      }
-    }
-    merged.push(cur);
-    movementIntervals = merged;
   }
 }
 
@@ -1023,52 +1109,371 @@ function renderTimelineRuler() {
   rulerEl.innerHTML = html;
 }
 
+/**
+ * Izreže gladko podkrivuljo iz polja koordinat `coords` med normaliziranima parametroma [sMin, sMax] v [0, 1].
+ */
+function sliceEdgeCoords(coords, sMin, sMax) {
+  if (!coords || coords.length < 2) return [];
+  const cMin = Math.max(0, Math.min(1, sMin));
+  const cMax = Math.max(0, Math.min(1, sMax));
+  if (cMax - cMin <= 1e-4) return [];
+
+  if (cMin <= 0.001 && cMax >= 0.999) {
+    return coords;
+  }
+
+  const M = coords.length - 1;
+  const fMin = cMin * M;
+  const fMax = cMax * M;
+  const iStart = Math.floor(fMin);
+  const iEnd = Math.ceil(fMax);
+
+  const sub = [];
+  // Začetna interpolirana točka
+  const r0 = fMin - iStart;
+  if (iStart < M && r0 > 1e-4) {
+    const pA = coords[iStart];
+    const pB = coords[iStart + 1];
+    sub.push([pA[0] + r0 * (pB[0] - pA[0]), pA[1] + r0 * (pB[1] - pA[1])]);
+  } else {
+    sub.push(coords[Math.min(M, iStart)]);
+  }
+
+  // Vmesne točke
+  for (let k = iStart + 1; k < iEnd && k <= M; k++) {
+    sub.push(coords[k]);
+  }
+
+  // Končna interpolirana točka
+  const iLast = Math.floor(fMax);
+  const r1 = fMax - iLast;
+  if (iLast < M && r1 > 1e-4) {
+    const pA = coords[iLast];
+    const pB = coords[iLast + 1];
+    sub.push([pA[0] + r1 * (pB[0] - pA[0]), pA[1] + r1 * (pB[1] - pA[1])]);
+  } else if (iEnd <= M) {
+    sub.push(coords[iEnd]);
+  }
+
+  return sub.length >= 2 ? sub : [];
+}
+
+/**
+ * Vrne seznam { edge, coords } gladkih povprečenih podkrivulj iz topološkega grafa za časovni izsek [tA, tB].
+ * Ročno dorisane poti nimajo časa prehoda, zato so vidne vedno.
+ * Če je ista povezava v [tA, tB] prehojena večkrat, združi prekrivajoče se intervale na [0, 1],
+ * tako da se vsaka gladka krivulja nariše le enkrat.
+ */
+function getGraphMultiPolylinesForRange(tA, tB) {
+  if (!currentGraph || !Array.isArray(currentGraph.edges) || tA >= tB) return [];
+  const multiLatLngs = [];
+
+  for (let i = 0; i < currentGraph.edges.length; i++) {
+    const edge = currentGraph.edges[i];
+    const passages = edge.passages;
+    if (edge.manual) {
+      multiLatLngs.push({ edge, coords: edge.coords });
+      continue;
+    }
+    if (!passages || passages.length === 0) continue;
+
+    const intervals = [];
+    for (let j = 0; j < passages.length; j++) {
+      const p = passages[j];
+      if (p.t_end < tA || p.t_start > tB) continue;
+      const dur = Math.max(1, p.t_end - p.t_start);
+      const u0 = Math.max(0, Math.min(1, (tA - p.t_start) / dur));
+      const u1 = Math.max(0, Math.min(1, (tB - p.t_start) / dur));
+      if (u1 <= u0) continue;
+
+      const sA = p.s_start + u0 * (p.s_end - p.s_start);
+      const sB = p.s_start + u1 * (p.s_end - p.s_start);
+      const sMin = Math.min(sA, sB);
+      const sMax = Math.max(sA, sB);
+      if (sMax - sMin > 1e-3) {
+        intervals.push([sMin, sMax]);
+      }
+    }
+
+    if (intervals.length === 0) continue;
+
+    // Združi prekrivajoče se intervale na [0, 1]
+    intervals.sort((a, b) => a[0] - b[0]);
+    const merged = [intervals[0]];
+    for (let k = 1; k < intervals.length; k++) {
+      const cur = merged[merged.length - 1];
+      const nxt = intervals[k];
+      if (nxt[0] <= cur[1] + 0.02) {
+        cur[1] = Math.max(cur[1], nxt[1]);
+      } else {
+        merged.push(nxt);
+      }
+    }
+
+    for (let k = 0; k < merged.length; k++) {
+      const subCoords = sliceEdgeCoords(edge.coords, merged[k][0], merged[k][1]);
+      if (subCoords.length >= 2) {
+        multiLatLngs.push({ edge, coords: subCoords });
+      }
+    }
+  }
+
+  return multiLatLngs;
+}
+
+/**
+ * Ko je graf izklopljen (ali za lokalno datoteko), vrne čiste segmente izključno znotraj intervalov
+ * premikanja in brez dolgih ravnih črt čez časovne vrzeli (dt > 10s ali skok > 60m).
+ */
+function getCleanRawMultiPolylinesForRange(tA, tB, maxTotalPts) {
+  if (!allPoints || allPoints.length === 0 || tA >= tB) return [];
+
+  // Zberi točke v [tA, tB], ki ležijo v intervalih gibanja in imajo sprejemljivo natančnost
+  const hasIntervals = movementIntervals && movementIntervals.length > 0;
+  let ivIdx = 0;
+  const filtered = [];
+
+  for (let i = 0; i < allPoints.length; i++) {
+    const p = allPoints[i];
+    const t = p.time_ms;
+    if (t < tA) continue;
+    if (t > tB) break;
+    if (p.acc && p.acc > 25) continue;
+
+    if (hasIntervals) {
+      while (ivIdx < movementIntervals.length && movementIntervals[ivIdx].end < t) {
+        ivIdx++;
+      }
+      if (ivIdx >= movementIntervals.length || movementIntervals[ivIdx].start > t) {
+        continue;
+      }
+    }
+    filtered.push(p);
+  }
+
+  if (filtered.length < 2) return [];
+
+  // Razdeli na neprekinjene odseke brez časovnih vrzeli (> 10 s) ali prostorskih skokov (> 60 m)
+  const segments = [];
+  let curSeg = [filtered[0]];
+  for (let i = 1; i < filtered.length; i++) {
+    const prev = filtered[i - 1];
+    const curr = filtered[i];
+    const dt = curr.time_ms - prev.time_ms;
+    const dist = haversineDistance(prev.lat, prev.lon, curr.lat, curr.lon);
+    if (dt > 10000 || dist > 60) {
+      if (curSeg.length >= 2) segments.push(curSeg);
+      curSeg = [curr];
+    } else {
+      curSeg.push(curr);
+    }
+  }
+  if (curSeg.length >= 2) segments.push(curSeg);
+
+  const totalPts = segments.reduce((acc, s) => acc + s.length, 0);
+  const ratio = (maxTotalPts && maxTotalPts > 0 && totalPts > maxTotalPts) ? (maxTotalPts / totalPts) : 1.0;
+
+  return segments.map(seg => {
+    const targetLen = ratio < 1.0 ? Math.max(2, Math.round(seg.length * ratio)) : seg.length;
+    const sampled = downsamplePoints(seg, targetLen);
+    return sampled.map(p => [p.lat, p.lon]);
+  });
+}
+
+/**
+ * Poišče točko za dani čas `targetTime`, pri čemer v načinu grafa vrne gladko interpolirano
+ * lokacijo neposredno na povprečeni krivulji povezave v grafu.
+ */
+function getGraphPointAtTime(targetTime) {
+  const rawPt = getPointAtTime(targetTime);
+  if (!rawPt) return null;
+  if (!useGraphBundling || !currentGraph || !Array.isArray(currentGraph.edges) || currentGraph.edges.length === 0) {
+    return rawPt;
+  }
+
+  let bestEdge = null;
+  let bestPassage = null;
+  let minTimeDist = Infinity;
+
+  for (let i = 0; i < currentGraph.edges.length; i++) {
+    const ed = currentGraph.edges[i];
+    if (!ed.passages) continue;
+    for (let j = 0; j < ed.passages.length; j++) {
+      const p = ed.passages[j];
+      if (targetTime >= p.t_start && targetTime <= p.t_end) {
+        bestEdge = ed;
+        bestPassage = p;
+        minTimeDist = 0;
+        break;
+      }
+      const d = targetTime < p.t_start ? (p.t_start - targetTime) : (targetTime - p.t_end);
+      if (d < minTimeDist) {
+        minTimeDist = d;
+        bestEdge = ed;
+        bestPassage = p;
+      }
+    }
+    if (minTimeDist === 0) break;
+  }
+
+  // Če je čas znotraj prehoda ali v neposredni bližini robov intervala (< 30 s)
+  if (bestEdge && bestPassage && minTimeDist <= 30000 && bestEdge.coords && bestEdge.coords.length >= 2) {
+    const dur = Math.max(1, bestPassage.t_end - bestPassage.t_start);
+    const u = Math.max(0, Math.min(1, (targetTime - bestPassage.t_start) / dur));
+    const s = Math.max(0, Math.min(1, bestPassage.s_start + u * (bestPassage.s_end - bestPassage.s_start)));
+    const M = bestEdge.coords.length - 1;
+    const f = s * M;
+    const idx = Math.min(M - 1, Math.max(0, Math.floor(f)));
+    const r = f - idx;
+    const pA = bestEdge.coords[idx];
+    const pB = bestEdge.coords[idx + 1];
+    return {
+      ...rawPt,
+      lat: pA[0] + r * (pB[0] - pA[0]),
+      lon: pA[1] + r * (pB[1] - pA[1])
+    };
+  }
+
+  return rawPt;
+}
+
+let lastRenderedVertexSignature = "";
+
+function renderGraphVerticesOnMap(tA, tB) {
+  if (!graphVerticesLayer) return;
+
+  if (!useGraphBundling || !showGraphVertices || !currentGraph || !Array.isArray(currentGraph.vertices) || !Array.isArray(currentGraph.edges)) {
+    if (lastRenderedVertexSignature !== "off") {
+      graphVerticesLayer.clearLayers();
+      lastRenderedVertexSignature = "off";
+    }
+    return;
+  }
+
+  const activeVertexIds = new Set();
+  for (let i = 0; i < currentGraph.edges.length; i++) {
+    const ed = currentGraph.edges[i];
+    if (!ed.passages) continue;
+    if (pathTool || ed.manual) {
+      activeVertexIds.add(ed.u);
+      activeVertexIds.add(ed.v);
+      continue;
+    }
+    for (let j = 0; j < ed.passages.length; j++) {
+      const p = ed.passages[j];
+      if (p.t_end >= tA && p.t_start <= tB) {
+        activeVertexIds.add(ed.u);
+        activeVertexIds.add(ed.v);
+        break;
+      }
+    }
+  }
+
+  const sig = `${useGraphBundling}:${showGraphVertices}:${Array.from(activeVertexIds).sort((a, b) => a - b).join(",")}`;
+  if (sig === lastRenderedVertexSignature) return;
+  lastRenderedVertexSignature = sig;
+
+  graphVerticesLayer.clearLayers();
+  for (let i = 0; i < currentGraph.vertices.length; i++) {
+    const v = currentGraph.vertices[i];
+    // Sprememba barve sredi poti ni križišče; neraziskana križišča pa so vidna vedno.
+    if (!v.open && (!activeVertexIds.has(v.id) || v.type === "joint")) continue;
+
+    let fillColor = "#ffffff";
+    let borderColor = "#00b0ff";
+    let radius = 4.2;
+    let labelType = currentLang === "en" ? "Junction" : "Križišče";
+
+    if (v.type === "home") {
+      fillColor = "#ffd600";
+      borderColor = "#ffffff";
+      radius = 6.5;
+      labelType = currentLang === "en" ? "Home Hub" : "Domače izhodišče";
+    } else if (v.type === "terminal") {
+      fillColor = "#ff4081";
+      borderColor = "#ffffff";
+      radius = 5.0;
+      labelType = currentLang === "en" ? "Turnaround / End" : "Obrat / Konec poti";
+    }
+
+    if (v.open) {
+      fillColor = OPEN_VERTEX_COLOR;
+      borderColor = "#ffffff";
+      radius = 6.5;
+      labelType = t("vertex_open");
+    }
+
+    const marker = L.circleMarker([v.lat, v.lon], {
+      radius: radius,
+      fillColor: fillColor,
+      color: borderColor,
+      weight: 1.8,
+      opacity: 0.95,
+      fillOpacity: 0.95
+    });
+    marker.bindTooltip(`<b>V${v.id}</b> (${labelType}, deg=${v.degree})`, {
+      direction: "top",
+      offset: [0, -5]
+    });
+    graphVerticesLayer.addLayer(marker);
+  }
+}
+
 function renderPathOnMap() {
   if (allPoints.length === 0) {
     activePolyline.setLatLngs([]);
     futurePolyline.setLatLngs([]);
+    if (graphVerticesLayer) graphVerticesLayer.clearLayers();
+    styledPathsLayer.clearLayers();
+    lastRenderedVertexSignature = "";
     return;
   }
 
   // V okenskem načinu (Alt+Scroll) se vedno prikaže celotna pot okna (za q = 1, torej do tEnd)
   const effectiveTime = isWindowMode ? tEnd : currentTime;
 
-  const rawActive = [];
-  const rawFuture = [];
+  const hasGraph = useGraphBundling && currentGraph && Array.isArray(currentGraph.edges) && currentGraph.edges.length > 0;
 
-  for (let i = 0; i < allPoints.length; i++) {
-    const p = allPoints[i];
-    const t = p.time_ms;
+  let activeMultiLatLngs = [];
+  let futureMultiLatLngs = [];
+  shownPathParts = [];
 
-    if (t >= tStart && t <= effectiveTime) {
-      rawActive.push(p);
-    } else if (!isWindowMode && showFuturePath && t > effectiveTime && t <= tEnd) {
-      rawFuture.push(p);
+  if (hasGraph) {
+    // Med risanjem in brisanjem je vidna cela mreža, da se je mogoče nanjo priključiti.
+    shownPathParts = pathTool
+      ? currentGraph.edges.map(edge => ({ edge, coords: edge.coords }))
+      : getGraphMultiPolylinesForRange(tStart, effectiveTime);
+    activeMultiLatLngs = shownPathParts.filter(p => edgeKey(p.edge) === "blue").map(p => p.coords);
+    if (!isWindowMode && showFuturePath && effectiveTime < tEnd) {
+      futureMultiLatLngs = getGraphMultiPolylinesForRange(effectiveTime, tEnd).filter(p => !p.edge.manual).map(p => p.coords);
+    }
+  } else {
+    activeMultiLatLngs = getCleanRawMultiPolylinesForRange(tStart, effectiveTime, maxRenderPoints);
+    if (!isWindowMode && showFuturePath && effectiveTime < tEnd) {
+      futureMultiLatLngs = getCleanRawMultiPolylinesForRange(effectiveTime, tEnd, Math.min(1000, maxRenderPoints));
     }
   }
-
-  // Pametno enakomerno vzorčenje (downsampling) za 60 FPS realtime izris pri velikem številu točk
-  const sampledActive = downsamplePoints(rawActive, maxRenderPoints);
-  const activeLatLngs = sampledActive.map(p => [p.lat, p.lon]);
 
   activePolyline.setStyle({
     weight: trajectoryWeight,
     color: isWindowMode ? "#00b0ff" : "#00e5ff",
     smoothFactor: 0
   });
-  activePolyline.setLatLngs(activeLatLngs);
+  activePolyline.setLatLngs(activeMultiLatLngs);
+  renderStyledPaths(shownPathParts);
 
-  if (!isWindowMode && showFuturePath && rawFuture.length > 0) {
-    const sampledFuture = downsamplePoints(rawFuture, Math.min(1000, maxRenderPoints));
+  if (!isWindowMode && showFuturePath && futureMultiLatLngs.length > 0) {
     futurePolyline.setStyle({
       opacity: 0.35,
       weight: Math.max(2, trajectoryWeight - 2),
       smoothFactor: 0
     });
-    futurePolyline.setLatLngs(sampledFuture.map(p => [p.lat, p.lon]));
+    futurePolyline.setLatLngs(futureMultiLatLngs);
   } else {
     futurePolyline.setLatLngs([]);
   }
+
+  renderGraphVerticesOnMap(tStart, (isWindowMode || showFuturePath) ? tEnd : effectiveTime);
 
   if (isWindowMode) {
     // V okenskem načinu (zoom / scroll / prilagajanje OD in DO):
@@ -1076,8 +1481,8 @@ function renderPathOnMap() {
     currentMarker.setOpacity(0);
 
     // Prikazujeta se 2 piki: ena v času OD, druga v času DO
-    const startPoint = getPointAtTime(tStart);
-    const endPoint = getPointAtTime(tEnd);
+    const startPoint = getGraphPointAtTime(tStart);
+    const endPoint = getGraphPointAtTime(tEnd);
 
     if (startPoint) {
       startMarker.setLatLng([startPoint.lat, startPoint.lon]);
@@ -1103,10 +1508,7 @@ function renderPathOnMap() {
     endMarker.setOpacity(0);
 
     // Prikazi modro piko za trenutno lokacijo predvajalnika (currentTime)
-    let latestActivePoint = null;
-    if (rawActive.length > 0) {
-      latestActivePoint = rawActive[rawActive.length - 1];
-    }
+    const latestActivePoint = getGraphPointAtTime(effectiveTime);
 
     if (latestActivePoint) {
       currentMarker.setLatLng([latestActivePoint.lat, latestActivePoint.lon]);
@@ -1122,9 +1524,6 @@ function renderPathOnMap() {
       if (isHeadingMode) {
         updateMapHeading(latestActivePoint);
       }
-    } else if (activeLatLngs.length > 0) {
-      currentMarker.setLatLng(activeLatLngs[0]);
-      currentMarker.setOpacity(1);
     } else {
       currentMarker.setOpacity(0);
     }
@@ -1736,7 +2135,7 @@ function resetTimePicker() {
    9. BLIŽINSKI HOVER IN DVOKLIK ZA KOPIRANJE KOORDINAT
    ========================================================== */
 function onMapMouseMove(e) {
-  if (allPoints.length === 0) return;
+  if (allPoints.length === 0 || pathTool || pathMenuTarget) return;
 
   const mousePoint = e.containerPoint;
   let closest = null;
@@ -1778,7 +2177,7 @@ function onMapMouseMove(e) {
 }
 
 function onMapDoubleClick(e) {
-  if (allPoints.length === 0) return;
+  if (allPoints.length === 0 || pathTool) return;
 
   const mousePoint = e.containerPoint;
   let closest = null;
@@ -1927,6 +2326,24 @@ function setupEventListeners() {
   }
 
   // Nastavitve renderiranja v burger meniju
+  const chkUseGraph = document.getElementById("chkUseGraph");
+  if (chkUseGraph) {
+    chkUseGraph.checked = useGraphBundling;
+    chkUseGraph.addEventListener("change", (e) => {
+      useGraphBundling = e.target.checked;
+      renderPathOnMap();
+    });
+  }
+
+  const chkShowVertices = document.getElementById("chkShowVertices");
+  if (chkShowVertices) {
+    chkShowVertices.checked = showGraphVertices;
+    chkShowVertices.addEventListener("change", (e) => {
+      showGraphVertices = e.target.checked;
+      renderPathOnMap();
+    });
+  }
+
   const maxPointsSelect = document.getElementById("maxPointsSelect");
   if (maxPointsSelect) {
     maxPointsSelect.addEventListener("change", (e) => {
@@ -1971,8 +2388,9 @@ function setupEventListeners() {
       const val = parseInt(e.target.value, 10);
       if (val > 0) {
         movementWindowMs = val * 60 * 1000;
-        computeMovementIntervals();
+        computeMovementIntervals(true);
         renderMovementHighlights();
+        renderPathOnMap();
       }
     });
   }
@@ -1983,8 +2401,9 @@ function setupEventListeners() {
       const val = parseInt(e.target.value, 10);
       if (val > 0) {
         movementDistM = val;
-        computeMovementIntervals();
+        computeMovementIntervals(true);
         renderMovementHighlights();
+        renderPathOnMap();
       }
     });
   }
@@ -2039,6 +2458,11 @@ function setupEventListeners() {
 
   // TIPKOVNICA BLIŽNJICE
   window.addEventListener("keydown", (e) => {
+    if (e.target.tagName !== "INPUT" && e.target.tagName !== "SELECT" && handlePathKey(e)) {
+      e.preventDefault();
+      return;
+    }
+
     // Escape za zapiranje popupov in menija
     if (e.key === "Escape") {
       closeTimePicker();

@@ -25,3 +25,11 @@ env/
 Thumbs.db
 desktop.ini
 *.log
+
+# Lokalne slike razkrivajo lokacijo doma
+*.mbtiles
+*.mbtiles.part
+
+# Osebni podatki o poteh
+desktop/popravki/
+desktop/.graph_cache.json

@@ -9,7 +9,7 @@
   
   <!-- Leaflet CSS -->
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <link rel="stylesheet" href="style.css?v=20261007_1" />
+  <link rel="stylesheet" href="style.css?v=20261228_1" />
 </head>
 <body>
 
@@ -20,6 +20,13 @@
 
   <!-- Minimalen gumb za meni (Burger) v zgornjem levem kotu -->
   <button id="btnMenuToggle" class="burger-btn" title="Odpri nastavitve in podatke (M)" data-i18n-title="btn_menu_title">☰</button>
+
+  <!-- Orodji za popravljanje poti in meni ob kliku na pot ali vozlišče -->
+  <div class="path-tools">
+    <button id="btnToolDraw" title="Doriši manjkajočo pot (R)" data-i18n-title="tool_draw"><svg viewBox="0 0 16 16" width="14" height="14"><path d="M2 14l1-4 8.5-8.5 3 3L6 13z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg></button>
+    <button id="btnToolErase" title="Radirka (E)" data-i18n-title="tool_erase"><svg viewBox="0 0 16 16" width="14" height="14"><path d="M6 14l-4-4 7.5-7.5 4.5 4.5L7 14h7M5.5 6.5l4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg></button>
+  </div>
+  <div id="pathMenu" class="path-menu" style="display:none;"></div>
 
   <!-- Stranski meni (Drawer) -->
   <aside id="sideMenu" class="side-drawer" style="display:none;">
@@ -85,6 +92,18 @@
       <div class="drawer-section">
         <div class="section-title" data-i18n="sec_rendering">RENDERIRANJE IN SLED</div>
         <div class="drawer-field">
+          <div class="toggle-row">
+            <label for="chkUseGraph" data-i18n="lbl_use_graph" style="color: #00e5ff; font-weight: 600;">Pametno združevanje poti (Graf)</label>
+            <input type="checkbox" id="chkUseGraph" checked>
+          </div>
+        </div>
+        <div class="drawer-field" style="margin-top: 8px;">
+          <div class="toggle-row">
+            <label for="chkShowVertices" data-i18n="lbl_show_vertices">Prikaži vozlišča grafa (križišča)</label>
+            <input type="checkbox" id="chkShowVertices" checked>
+          </div>
+        </div>
+        <div class="drawer-field" style="margin-top: 8px;">
           <div class="toggle-row">
             <label for="maxPointsSelect" class="drawer-label" data-i18n="lbl_max_points">Maks. točk (proti štekanju):</label>
             <select id="maxPointsSelect" class="drawer-select" style="width: auto; padding: 4px 8px;">
@@ -165,6 +184,10 @@
           <div class="shortcut-item"><kbd>Alt+Scroll</kbd> <span data-i18n="sc_d_alt_scroll">Povečaj/pomanjšaj časovno os</span></div>
           <div class="shortcut-item"><kbd>Scroll</kbd> <span data-i18n="sc_d_scroll">Premikaj časovnico levo/desno</span></div>
           <div class="shortcut-item"><kbd data-i18n="sc_k_dblclick">Dvoklik</kbd> <span data-i18n="sc_d_dblclick">Kopiraj koordinate točke</span></div>
+          <div class="shortcut-item"><kbd data-i18n="sc_k_click">Klik na pot</kbd> <span data-i18n="sc_d_click">Barva, črtkano, izbris</span></div>
+          <div class="shortcut-item"><kbd>R</kbd> <span data-i18n="sc_d_draw">Doriši pot</span></div>
+          <div class="shortcut-item"><kbd>E</kbd> <span data-i18n="sc_d_erase">Radirka</span></div>
+          <div class="shortcut-item"><kbd>Ctrl+Z / Y</kbd> <span data-i18n="sc_d_undo">Razveljavi / uveljavi popravek</span></div>
           <div class="shortcut-item"><kbd>M</kbd> <span data-i18n="sc_d_m">Odpri / zapri ta meni</span></div>
         </div>
       </div>
@@ -293,6 +316,7 @@
 
   <!-- Leaflet JS -->
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <script src="viewer.js?v=20261007_1"></script>
+  <script src="paths.js?v=20261228_1"></script>
+  <script src="viewer.js?v=20261228_1"></script>
 </body>
 </html>

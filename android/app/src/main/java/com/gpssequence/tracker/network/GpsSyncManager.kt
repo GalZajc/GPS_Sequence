@@ -4,8 +4,9 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.util.Log
+import com.gpssequence.tracker.AppConfig
+import com.gpssequence.tracker.data.EditStore
 import com.gpssequence.tracker.data.GpsDatabaseHelper
-import com.gpssequence.tracker.data.GpsPoint
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -19,6 +20,7 @@ import java.util.concurrent.TimeUnit
 class GpsSyncManager(private val context: Context) {
 
     private val dbHelper = GpsDatabaseHelper.getInstance(context)
+    private val edits = EditStore.getInstance(context)
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
@@ -48,7 +50,39 @@ class GpsSyncManager(private val context: Context) {
                 capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
     }
 
-    suspend fun syncBatch(webhookUrl: String, maxPoints: Int = 1000): SyncResult = withContext(Dispatchers.IO) {
+    /** Pošlje vse čakajoče točke v zaporednih kosih, da se radio prižge le enkrat. */
+    suspend fun syncAll(webhookUrl: String): SyncResult {
+        var uploaded = 0
+        while (true) {
+            val result = syncBatch(webhookUrl, AppConfig.SYNC_CHUNK_POINTS)
+            if (!result.success) return result.copy(pointsUploaded = uploaded)
+            uploaded += result.pointsUploaded
+            if (result.pointsUploaded < AppConfig.SYNC_CHUNK_POINTS) {
+                return if (uploaded == 0) result
+                else SyncResult(true, uploaded, "Uspešno poslano ($uploaded točk)")
+            }
+        }
+    }
+
+    /** Izmenja samo popravke poti z računalnikom, brez meritev. */
+    suspend fun syncEdits(webhookUrl: String): SyncResult = syncBatch(webhookUrl, 0)
+
+    /**
+     * Odgovor skripte na Drive. Google tudi ob napaki vrne kodo 200, zato šteje šele "status": "ok" ali
+     * besedilo OK (starejša skripta). Popravke potrdi z "edits_saved"; starejša jih ne pozna, zato počakajo.
+     */
+    private fun accept(body: String, editsUpTo: Int): Boolean {
+        if (body.trim().equals("OK", ignoreCase = true)) return true
+        val answer = runCatching { JSONObject(body) }.getOrNull() ?: return false
+        if (answer.optString("status") != "ok") return false
+        if (answer.has("edits_saved")) edits.markSent(editsUpTo)
+        answer.optJSONArray("desktop_edits")?.let { lines ->
+            edits.receive(answer.optInt("desktop_from"), List(lines.length()) { lines.getString(it) })
+        }
+        return true
+    }
+
+    suspend fun syncBatch(webhookUrl: String, maxPoints: Int): SyncResult = withContext(Dispatchers.IO) {
         if (webhookUrl.isBlank()) {
             return@withContext SyncResult(false, 0, "Webhook URL ni nastavljen")
         }
@@ -59,7 +93,8 @@ class GpsSyncManager(private val context: Context) {
         }
 
         val unsynced = dbHelper.getUnsyncedPoints(maxPoints)
-        if (unsynced.isEmpty()) {
+        val (pendingEdits, editsUpTo) = edits.pending()
+        if (unsynced.isEmpty() && maxPoints > 0 && pendingEdits.isEmpty()) {
             return@withContext SyncResult(true, 0, "Ni novih točk za prenos")
         }
 
@@ -73,6 +108,8 @@ class GpsSyncManager(private val context: Context) {
                 put("device", android.os.Build.MODEL)
                 put("count", unsynced.size)
                 put("points", jsonArray)
+                put("edits", JSONArray(pendingEdits))
+                put("desktop_from", edits.desktopCount)
             }
 
             val requestBody = payload.toString().toRequestBody(JSON_MEDIA_TYPE)
@@ -99,7 +136,7 @@ class GpsSyncManager(private val context: Context) {
             val code = response.code
             response.close()
 
-            if (code in 200..299) {
+            if (code in 200..299 && accept(responseBody, editsUpTo)) {
                 // Uspešno poslano -> označi točke v bazi
                 val ids = unsynced.map { it.id }
                 dbHelper.markPointsSynced(ids)
@@ -107,7 +144,7 @@ class GpsSyncManager(private val context: Context) {
                 return@withContext SyncResult(true, unsynced.size, "Uspešno poslano (${unsynced.size} točk)")
             } else {
                 Log.e(TAG, "Napaka pri prenosu: HTTP $code - $responseBody")
-                return@withContext SyncResult(false, 0, "Strežnik vrnil kodo $code")
+                return@withContext SyncResult(false, 0, if (code in 200..299) "Skripta na Drive je javila napako" else "Strežnik vrnil kodo $code")
             }
         } catch (e: Exception) {
             Log.e(TAG, "Izjema pri sinhronizaciji: ${e.message}", e)

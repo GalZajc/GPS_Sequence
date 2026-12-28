@@ -41,4 +41,42 @@
     <!-- Notifikacija servisa -->
     <string name="notification_title_format">GPS Sledenje aktivno (t1=%1$ds, t2=%2$ds)</string>
     <string name="notification_action_stop">Ustavi</string>
+
+    <!-- Zemljevid -->
+    <string name="btn_map">ZEMLJEVID</string>
+    <string name="map_layer_offline">Karta</string>
+    <string name="map_layer_satellite">Satelit</string>
+    <string name="map_locate">Moj položaj</string>
+    <string name="map_download_title">Karta Slovenije</string>
+    <string name="map_download_question">Prenesem karto Slovenije za uporabo brez interneta (%1$d MB)?</string>
+    <string name="map_download">Prenesi</string>
+    <string name="map_download_progress">Prenos karte: %1$d %%</string>
+    <string name="map_paths_progress">Računam ustaljene poti: %1$d %%</string>
+    <string name="map_credit_satellite">Esri, Maxar, Earthstar Geographics</string>
+    <string name="map_credit_offline">© OpenStreetMap, Mapsforge</string>
+
+    <!-- Izven poti in križišča -->
+    <string name="off_path_start">Izven poti</string>
+    <string name="off_path_stop">■ Ustavi izven poti</string>
+    <string name="off_path_needs_tracking">Najprej zaženi sledenje.</string>
+    <string name="segment_question">Kakšna je pot?</string>
+    <string name="segment_auto_ended">Ob %1$s si prišel na znano pot. Kakšna je bila pot izven nje?</string>
+    <string name="segment_discard">Ne shrani</string>
+    <string name="segment_empty">Za ta segment ni meritev.</string>
+    <string name="segment_notification">Segment izven poti je končan. Izberi barvo.</string>
+    <string name="path_blue">Običajna pot</string>
+    <string name="path_green">Izven poti, zelo lahko pohodna</string>
+    <string name="path_yellow">Malo težje pohodna</string>
+    <string name="path_orange">Težko pohodna</string>
+    <string name="path_red">Zelo težko pohodna</string>
+    <string name="path_danger">Potencialno nevarna, ne hodi več</string>
+    <string name="path_dashed">Pohodna samo del leta (črtkano)</string>
+    <string name="vertex_open_here">Tu se odcepi neraziskana pot</string>
+    <string name="vertex_question">Ali so v tem križišču zdaj raziskane vse poti, ki jih nameravaš mapirati?</string>
+    <string name="vertex_mark_question">Ali se tu odcepi pot, ki jo nameravaš še raziskati?</string>
+    <string name="vertex_no_position">Položaj še ni znan.</string>
+    <string name="yes">Da</string>
+    <string name="no">Ne</string>
+    <string name="questions_channel">Vprašanja o poteh</string>
+    <string name="map_credit_roads">Ceste: © OpenStreetMap</string>
 </resources>

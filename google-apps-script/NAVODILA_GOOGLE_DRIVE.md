@@ -19,4 +19,15 @@ Aplikacija "GPS Sequence" lahko pošilja točke neposredno v vaš osebni Google 
    `https://script.google.com/macros/s/AKfy.../exec`
 10. Ta URL preprosto prekopirajte ali vpišite v polje **Drive Webhook URL** v aplikaciji na telefonu.
 
+### Posodobitev obstoječe skripte
+
+Potrebna je, da se barve poti in neraziskana križišča prenašajo med telefonom in računalnikom. URL ostane isti.
+
+1. Na **[script.google.com](https://script.google.com/)** odprite svoj projekt, vso kodo zamenjajte z novo vsebino `Code.js` in shranite (Ctrl+S).
+2. Izberite **»Deploy«** -> **»Manage deployments«** -> svinčnik -> pri **Version** izberite **»New version«** -> **»Deploy«**.
+
+*(Ne izberite »New deployment«, ker bi s tem nastal nov URL.)*
+
+Kdor pozna URL, lahko poleg dodajanja točk prebere tudi popravke poti z računalnika, torej njihove koordinate; zato ga ne delite.
+
 Ko aplikacija pošlje podatke, se na vašem Google Drive avtomatsko ustvari mapa **`gps_tracks`**, v njej pa datoteka z današnjim datumom (npr. `gps_track_2026-10-04.jsonl`), kamor se vsakih $t_2$ sekund dopisujejo GPS točke!

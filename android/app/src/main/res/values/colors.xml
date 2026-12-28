@@ -11,4 +11,5 @@
     <color name="red_stop">#C62828</color>
     <color name="text_secondary">#AAAAAA</color>
     <color name="blue_accent">#2979FF</color>
+    <color name="open_vertex">#FFB04CFF</color>
 </resources>

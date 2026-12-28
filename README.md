@@ -22,7 +22,14 @@ The entire suite (both the **Desktop Satellite Viewer** and the **Android Tracke
 ### 📱 Android Tracker (`android/`)
 - **Foreground Location Service**: Continuous tracking with `FusedLocationProviderClient` even when the screen is locked or the app is minimized.
 - **Offline Resilience**: Stores points in local SQLite database when cellular connectivity is unavailable.
-- **Batch Synchronization**: Pushes queued points in chunks to minimize radio wake-ups and battery usage.
+- **Batch Synchronization**: Uploads all queued points at once every 15 minutes by default (`t2`), because every upload keeps the mobile radio on for much longer than the transfer itself. Pressing *Stop* uploads the remaining points immediately.
+- **Battery-Friendly Recording**: The measurement rate (`t1`) never changes, but while no screen of the app is visible, fixes are delivered and written in 60-second batches, without a permanent wake lock.
+- **GPS Pause While Still**: After 3 minutes without movement GPS is switched off. The phone's motion sensor and step detector, which run in the sensor chip, switch it back on when it moves; a network position every 5 minutes is the fallback. GPS never pauses while the app is on screen.
+- **Map**: Satellite view (Esri World Imagery; the last 1500 viewed tiles, about 150 MB, are cached). Around home it uses a local copy of the Slovenian national orthophoto (© Geodetska uprava RS, DOF025, CC BY 4.0), prepared with `android/orodja/prenesi_satelit.py`, which also works offline. The map shows the usual paths in blue and, as a thinner, lighter line on top, the lightly smoothed path since the phone was last at home (at most one day back; when at home, the last outing). The offline OpenStreetMap map of Slovenia (Mapsforge, 240 MB) can be downloaded once and works without internet. Everything runs only while the map is open.
+  The position is an arrow; the ⌖ button centres the map and keeps the walking direction up (tap again for north up, drag to stop following).
+- **Off-Path Segments**: *Izven poti* (main screen and map) starts and stops a segment, then asks for its colour. If you forget to stop it, it ends by itself where you reach a path that is already mapped.
+- **Unexplored Junctions**: The violet ● button (or a tap on a junction) marks a junction with paths still to be explored. When you later pass it along a new path, the app asks whether all its paths are now explored.
+- All adjustable parameters are in `AppConfig.kt`.
 - **Dynamic Configuration**: Adjustable sync interval, accuracy filter, and distance thresholds.
 
 ### 🌐 Desktop Satellite Viewer (`desktop/`)
@@ -35,6 +42,11 @@ The entire suite (both the **Desktop Satellite Viewer** and the **Android Tracke
 - **Intelligent Vehicle Camera**:
   - **Follow Mode (`Shift + Enter`)**: Keeps the active vehicle position centered on the map.
   - **Heading Mode (`Ctrl + Shift + Enter`)**: Smoothly rotates the satellite map to align with the direction of travel. Features an automatic noise threshold filter to prevent map jitter during stationary stops.
+- **Path Editing** (network view; raw measurements are never changed):
+  - Click a path for its menu: blue (usual), green, yellow, orange and red (off path, from very easy to very hard), red with a warning sign (dangerous), dashed (walkable only part of the year), a violet dot (an unexplored path branches off here) and delete.
+  - Pencil (`R`) draws a missing connection, eraser (`E`) removes part of a path; junctions are added and removed accordingly. `Ctrl+Z` / `Ctrl+Y` undo and redo.
+  - Motorways and other car-only roads are gray automatically (`skupno/ceste_avtomobili.json`, © OpenStreetMap contributors, refreshed with `python desktop/prenesi_ceste.py`).
+  - Edits are a separate log in the Drive folder `gps_sequence_popravki`, shared with the phone and re-applied whenever the paths are recomputed. Rules and parameters are in `path_edits.py`; `PathEdits.kt` applies the same ones on the phone.
 - **Performance Downsampling**:
   - Real-time downsampling selector (1,000, 3,000, 5,000, 10,000, or All points) ensuring 60 FPS performance even over multi-hour trips with hundreds of thousands of coordinates.
 - **Data Export & Inspection**:
@@ -56,6 +68,9 @@ The entire suite (both the **Desktop Satellite Viewer** and the **Android Tracke
 | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Enter</kbd> | Toggle Heading orientation mode |
 | <kbd>Alt</kbd> + <kbd>Scroll</kbd> | Zoom timeline time axis in / out |
 | <kbd>Scroll</kbd> | Pan timeline left / right |
+| Click on a path | Colour, dashed, delete |
+| <kbd>R</kbd> / <kbd>E</kbd> | Draw a missing path / eraser |
+| <kbd>Ctrl</kbd> + <kbd>Z</kbd> / <kbd>Y</kbd> | Undo / redo a path edit |
 | <kbd>M</kbd> | Open / Close settings menu drawer |
 | <kbd>Esc</kbd> | Close opened dialogs or drawer |
 | Double-click on track | Open point coordinate copy dialog |
@@ -88,6 +103,7 @@ Then navigate to: [http://localhost:8050](http://localhost:8050)
 2. Sync Gradle dependencies.
 3. Build and install the APK on your Android device (`Build > Build APK(s)`).
 4. Grant *Precise Location* and *Background Location* permissions.
+5. On Xiaomi (MIUI) phones, enable **Autostart** for GPS Sequence. Without it, the system does not restart tracking after it has closed the app; tracking then resumes only when the app is opened.
 
 ---
 
@@ -104,9 +120,13 @@ GPS Sequence/
 │   ├── index.html             # UI layout & responsive dialogs
 │   ├── style.css              # Dark theme styling & timeline design
 │   ├── viewer.js              # Leaflet engine, i18n, timeline & downsampling
+│   ├── paths.js               # Path editing: menu, pencil, eraser
 │   ├── server.py              # Local HTTP API server
+│   ├── graph_engine.py        # Path network from raw measurements
+│   ├── path_edits.py          # Manual edits applied to the network
 │   ├── zazeni_pregledovalnik.bat # Batch startup script
 │   └── tracks/                # Recorded .jsonl track files
+├── skupno/                    # Data used by both the phone and the desktop
 ├── google-apps-script/        # Cloud synchronization backend
 │   ├── Code.js                # Apps Script receiver endpoint
 │   └── NAVODILA_GOOGLE_DRIVE.md # Cloud setup instructions

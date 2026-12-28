@@ -2,6 +2,7 @@ package com.gpssequence.tracker.data
 
 import android.content.ContentValues
 import android.content.Context
+import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 
@@ -32,6 +33,22 @@ class GpsDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_N
         }
     }
 
+    // Števca se iz baze prebereta enkrat, nato se vzdržujeta v pomnilniku.
+    // COUNT(*) čez milijone vrstic ob vsaki meritvi je bil velik porabnik procesorja.
+    private var totalCount = -1L
+    private var unsyncedCount = -1L
+
+    override fun onConfigure(db: SQLiteDatabase) {
+        super.onConfigure(db)
+        db.enableWriteAheadLogging()
+    }
+
+    override fun onOpen(db: SQLiteDatabase) {
+        super.onOpen(db)
+        // V načinu WAL je NORMAL varen pred okvaro baze in ne čaka na disk ob vsakem zapisu.
+        db.execSQL("PRAGMA synchronous=NORMAL")
+    }
+
     override fun onCreate(db: SQLiteDatabase) {
         val createTableSql = """
             CREATE TABLE $TABLE_POINTS (
@@ -55,71 +72,96 @@ class GpsDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_N
         onCreate(db)
     }
 
+    /** Zapiše cel paket meritev v eni transakciji. */
     @Synchronized
-    fun insertPoint(point: GpsPoint): Long {
+    fun insertPoints(points: List<GpsPoint>) {
+        if (points.isEmpty()) return
+        loadCounts()
         val db = writableDatabase
-        val values = ContentValues().apply {
-            put(COL_TIMESTAMP, point.timestamp)
-            put(COL_LATITUDE, point.latitude)
-            put(COL_LONGITUDE, point.longitude)
-            put(COL_ALTITUDE, point.altitude)
-            put(COL_ACCURACY, point.accuracy)
-            put(COL_SPEED, point.speed)
-            put(COL_BEARING, point.bearing)
-            put(COL_SYNCED, if (point.isSynced) 1 else 0)
+        db.beginTransaction()
+        try {
+            for (point in points) {
+                val values = ContentValues().apply {
+                    put(COL_TIMESTAMP, point.timestamp)
+                    put(COL_LATITUDE, point.latitude)
+                    put(COL_LONGITUDE, point.longitude)
+                    put(COL_ALTITUDE, point.altitude)
+                    put(COL_ACCURACY, point.accuracy)
+                    put(COL_SPEED, point.speed)
+                    put(COL_BEARING, point.bearing)
+                    put(COL_SYNCED, 0)
+                }
+                db.insertOrThrow(TABLE_POINTS, null, values)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
-        return db.insert(TABLE_POINTS, null, values)
+        totalCount += points.size
+        unsyncedCount += points.size
     }
 
     @Synchronized
-    fun getUnsyncedPoints(limit: Int = 1000): List<GpsPoint> {
-        val list = mutableListOf<GpsPoint>()
-        val db = readableDatabase
-        val cursor = db.query(
-            TABLE_POINTS,
-            null,
-            "$COL_SYNCED = 0",
-            null,
-            null,
-            null,
-            "$COL_ID ASC",
-            limit.toString()
-        )
+    fun getUnsyncedPoints(limit: Int): List<GpsPoint> {
+        return readableDatabase.query(
+            TABLE_POINTS, null, "$COL_SYNCED = 0", null, null, null, "$COL_ID ASC", limit.toString()
+        ).use(::readPoints)
+    }
 
-        cursor.use { c ->
-            val idCol = c.getColumnIndexOrThrow(COL_ID)
-            val timeCol = c.getColumnIndexOrThrow(COL_TIMESTAMP)
-            val latCol = c.getColumnIndexOrThrow(COL_LATITUDE)
-            val lonCol = c.getColumnIndexOrThrow(COL_LONGITUDE)
-            val altCol = c.getColumnIndexOrThrow(COL_ALTITUDE)
-            val accCol = c.getColumnIndexOrThrow(COL_ACCURACY)
-            val spdCol = c.getColumnIndexOrThrow(COL_SPEED)
-            val brgCol = c.getColumnIndexOrThrow(COL_BEARING)
-            val synCol = c.getColumnIndexOrThrow(COL_SYNCED)
+    /** Točke z id > afterId in časom < beforeMs, urejene po id; za sprotni izračun poti. */
+    fun getPointsAfterId(afterId: Long, beforeMs: Long, limit: Int): List<GpsPoint> {
+        return readableDatabase.query(
+            TABLE_POINTS, null, "$COL_ID > ? AND $COL_TIMESTAMP < ?",
+            arrayOf(afterId.toString(), beforeMs.toString()), null, null, "$COL_ID ASC", limit.toString()
+        ).use(::readPoints)
+    }
 
+    /** Točke z id > afterId in časom >= sinceMs. Bere od konca nazaj, zato ne pregleda cele baze. */
+    fun getRecentPoints(afterId: Long, sinceMs: Long): List<GpsPoint> {
+        val list = ArrayList<GpsPoint>()
+        readableDatabase.query(
+            TABLE_POINTS, null, "$COL_ID > ?", arrayOf(afterId.toString()), null, null, "$COL_ID DESC"
+        ).use { c ->
             while (c.moveToNext()) {
-                list.add(
-                    GpsPoint(
-                        id = c.getLong(idCol),
-                        timestamp = c.getLong(timeCol),
-                        latitude = c.getDouble(latCol),
-                        longitude = c.getDouble(lonCol),
-                        altitude = c.getDouble(altCol),
-                        accuracy = c.getFloat(accCol),
-                        speed = c.getFloat(spdCol),
-                        bearing = c.getFloat(brgCol),
-                        isSynced = c.getInt(synCol) == 1
-                    )
-                )
+                val p = readPoint(c)
+                if (p.timestamp < sinceMs) break
+                list.add(p)
             }
         }
+        list.reverse()
         return list
     }
+
+    fun getLastPoint(): GpsPoint? {
+        return readableDatabase.query(TABLE_POINTS, null, null, null, null, null, "$COL_ID DESC", "1")
+            .use { if (it.moveToFirst()) readPoint(it) else null }
+    }
+
+    private fun readPoints(c: Cursor): List<GpsPoint> {
+        val list = ArrayList<GpsPoint>()
+        while (c.moveToNext()) list.add(readPoint(c))
+        return list
+    }
+
+    // Vrstni red stolpcev ustreza CREATE TABLE v onCreate.
+    private fun readPoint(c: Cursor) = GpsPoint(
+        id = c.getLong(0),
+        timestamp = c.getLong(1),
+        latitude = c.getDouble(2),
+        longitude = c.getDouble(3),
+        altitude = c.getDouble(4),
+        accuracy = c.getFloat(5),
+        speed = c.getFloat(6),
+        bearing = c.getFloat(7),
+        isSynced = c.getInt(8) == 1
+    )
 
     @Synchronized
     fun markPointsSynced(ids: List<Long>) {
         if (ids.isEmpty()) return
+        loadCounts()
         val db = writableDatabase
+        var changed = 0
         db.beginTransaction()
         try {
             val values = ContentValues().apply {
@@ -129,35 +171,43 @@ class GpsDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_N
             ids.chunked(400).forEach { chunk ->
                 val placeholders = chunk.joinToString(",") { "?" }
                 val args = chunk.map { it.toString() }.toTypedArray()
-                db.update(TABLE_POINTS, values, "$COL_ID IN ($placeholders)", args)
+                changed += db.update(TABLE_POINTS, values, "$COL_SYNCED = 0 AND $COL_ID IN ($placeholders)", args)
             }
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
         }
+        unsyncedCount -= changed
     }
+
+    private fun loadCounts() {
+        if (totalCount >= 0) return
+        totalCount = count("")
+        unsyncedCount = count("WHERE $COL_SYNCED = 0")
+    }
+
+    private fun count(where: String): Long =
+        readableDatabase.rawQuery("SELECT COUNT(*) FROM $TABLE_POINTS $where", null).use {
+            if (it.moveToFirst()) it.getLong(0) else 0L
+        }
 
     @Synchronized
     fun getUnsyncedCount(): Long {
-        val db = readableDatabase
-        val cursor = db.rawQuery("SELECT COUNT(*) FROM $TABLE_POINTS WHERE $COL_SYNCED = 0", null)
-        return cursor.use {
-            if (it.moveToFirst()) it.getLong(0) else 0L
-        }
+        loadCounts()
+        return unsyncedCount
     }
 
     @Synchronized
     fun getTotalCount(): Long {
-        val db = readableDatabase
-        val cursor = db.rawQuery("SELECT COUNT(*) FROM $TABLE_POINTS", null)
-        return cursor.use {
-            if (it.moveToFirst()) it.getLong(0) else 0L
-        }
+        loadCounts()
+        return totalCount
     }
 
     @Synchronized
     fun deleteSyncedPoints(): Int {
-        val db = writableDatabase
-        return db.delete(TABLE_POINTS, "$COL_SYNCED = 1", null)
+        loadCounts()
+        val deleted = writableDatabase.delete(TABLE_POINTS, "$COL_SYNCED = 1", null)
+        totalCount -= deleted
+        return deleted
     }
 }

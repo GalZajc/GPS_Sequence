@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
+import android.view.View
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -32,14 +33,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var prefs: SharedPreferences
     private lateinit var dbHelper: GpsDatabaseHelper
     private lateinit var syncManager: GpsSyncManager
-
-    companion object {
-        private const val PREFS_NAME = "gps_sequence_prefs"
-        private const val KEY_T1 = "pref_t1"
-        private const val KEY_T2 = "pref_t2"
-        private const val KEY_WEBHOOK = "pref_webhook"
-        private const val KEY_LANG = "pref_lang"
-    }
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -63,17 +56,31 @@ class MainActivity : AppCompatActivity() {
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
-        prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs = getSharedPreferences(AppConfig.PREFS_NAME, Context.MODE_PRIVATE)
         dbHelper = GpsDatabaseHelper.getInstance(this)
         syncManager = GpsSyncManager(this)
 
-        val currentLang = prefs.getString(KEY_LANG, "sl") ?: "sl"
+        val currentLang = prefs.getString(AppConfig.KEY_LANG, "sl") ?: "sl"
         updateFlagButtonStyles(currentLang)
 
+        migrateUploadInterval()
         loadSavedSettings()
         setupListeners()
         requestInitialPermissions()
         observeServiceState()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        LocationService.onScreenStart()
+        // MIUI brez dovoljenja za samodejni zagon ubite aplikacije ne zažene sam; nadaljuj vsaj zdaj.
+        val interrupted = prefs.getBoolean(AppConfig.KEY_TRACKING, false) && !LocationService.serviceState.value.isRunning
+        if (interrupted && hasLocationPermissions()) startTrackingService()
+    }
+
+    override fun onStop() {
+        LocationService.onScreenStop()
+        super.onStop()
     }
 
     override fun onResume() {
@@ -82,10 +89,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setAppLanguage(lang: String) {
-        val currentLang = prefs.getString(KEY_LANG, "sl") ?: "sl"
+        val currentLang = prefs.getString(AppConfig.KEY_LANG, "sl") ?: "sl"
         if (currentLang == lang) return
 
-        prefs.edit().putString(KEY_LANG, lang).apply()
+        prefs.edit().putString(AppConfig.KEY_LANG, lang).apply()
         updateFlagButtonStyles(lang)
 
         val appLocales = LocaleListCompat.forLanguageTags(lang)
@@ -102,10 +109,20 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** Enkratna zamenjava stare privzete vrednosti: pošiljanje vsako minuto je držalo radio ves čas prižgan. */
+    private fun migrateUploadInterval() {
+        if (prefs.getBoolean(AppConfig.KEY_BATTERY_MIGRATED, false)) return
+        val edit = prefs.edit().putBoolean(AppConfig.KEY_BATTERY_MIGRATED, true)
+        if (prefs.getLong(AppConfig.KEY_T2, AppConfig.DEFAULT_T2_S) < AppConfig.DEFAULT_T2_S) {
+            edit.putLong(AppConfig.KEY_T2, AppConfig.DEFAULT_T2_S)
+        }
+        edit.apply()
+    }
+
     private fun loadSavedSettings() {
-        val t1 = prefs.getLong(KEY_T1, 1L)
-        val t2 = prefs.getLong(KEY_T2, 60L)
-        val webhook = prefs.getString(KEY_WEBHOOK, "") ?: ""
+        val t1 = prefs.getLong(AppConfig.KEY_T1, AppConfig.DEFAULT_T1_S)
+        val t2 = prefs.getLong(AppConfig.KEY_T2, AppConfig.DEFAULT_T2_S)
+        val webhook = prefs.getString(AppConfig.KEY_WEBHOOK, "") ?: ""
 
         binding.etIntervalT1.setText(t1.toString())
         binding.etIntervalT2.setText(t2.toString())
@@ -115,14 +132,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun saveCurrentSettings() {
-        val t1 = binding.etIntervalT1.text.toString().toLongOrNull() ?: 1L
-        val t2 = binding.etIntervalT2.text.toString().toLongOrNull() ?: 60L
+        val t1 = binding.etIntervalT1.text.toString().toLongOrNull() ?: AppConfig.DEFAULT_T1_S
+        val t2 = binding.etIntervalT2.text.toString().toLongOrNull() ?: AppConfig.DEFAULT_T2_S
         val webhook = binding.etWebhookUrl.text.toString().trim()
 
         prefs.edit()
-            .putLong(KEY_T1, t1.coerceAtLeast(1L))
-            .putLong(KEY_T2, t2.coerceAtLeast(1L))
-            .putString(KEY_WEBHOOK, webhook)
+            .putLong(AppConfig.KEY_T1, t1.coerceAtLeast(1L))
+            .putLong(AppConfig.KEY_T2, t2.coerceAtLeast(1L))
+            .putString(AppConfig.KEY_WEBHOOK, webhook)
             .apply()
     }
 
@@ -133,6 +150,15 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnLangEn.setOnClickListener {
             setAppLanguage("en")
+        }
+
+        binding.btnMap.setOnClickListener {
+            startActivity(Intent(this, MapActivity::class.java))
+        }
+
+        binding.btnOffPath.setOnClickListener {
+            val offPath = OffPath.getInstance(this)
+            if (offPath.state.value.start == null) offPath.start() else offPath.finish()
         }
 
         binding.btnToggleTracking.setOnClickListener {
@@ -179,8 +205,8 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        val t1 = binding.etIntervalT1.text.toString().toLongOrNull() ?: 1L
-        val t2 = binding.etIntervalT2.text.toString().toLongOrNull() ?: 60L
+        val t1 = binding.etIntervalT1.text.toString().toLongOrNull() ?: AppConfig.DEFAULT_T1_S
+        val t2 = binding.etIntervalT2.text.toString().toLongOrNull() ?: AppConfig.DEFAULT_T2_S
         val webhook = binding.etWebhookUrl.text.toString().trim()
 
         val intent = Intent(this, LocationService::class.java).apply {
@@ -217,6 +243,10 @@ class MainActivity : AppCompatActivity() {
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             list.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        // Števec korakov služi le hitrejšemu vklopu GPS-a po mirovanju; brez dovoljenja ostane tipalo gibanja.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            list.add(Manifest.permission.ACTIVITY_RECOGNITION)
         }
         permissionLauncher.launch(list.toTypedArray())
     }
@@ -255,6 +285,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun observeServiceState() {
+        WalkPrompts.observe(this)
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                OffPath.getInstance(this@MainActivity).state.collect {
+                    binding.btnOffPath.setText(if (it.start == null) R.string.off_path_start else R.string.off_path_stop)
+                }
+            }
+        }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 LocationService.serviceState.collect { state ->
@@ -265,6 +303,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateUiState(state: ServiceState) {
+        binding.btnOffPath.visibility = if (state.isRunning) View.VISIBLE else View.GONE
         if (state.isRunning) {
             binding.btnToggleTracking.text = getString(R.string.btn_stop_tracking)
             binding.btnToggleTracking.setBackgroundColor(ContextCompat.getColor(this, R.color.red_stop))
