@@ -59,10 +59,11 @@ class SharedCases(unittest.TestCase):
                 self.assertEqual([e[0] for e in edges], [e[0] for e in wanted], edges)
                 for got, exp in zip(edges, wanted):
                     self.assertAlmostEqual(got[1], exp[1], delta=5, msg=str(edges))
-                shown = [v for v in g["vertices"] if v["type"] != "joint" or v["open"]]
+                shown = [v for v in g["vertices"] if v["type"] != "joint" or v["open"] or v["kept"]]
                 for kind in ("junction", "terminal"):
                     self.assertEqual(sum(v["type"] == kind for v in shown), want[kind], (kind, g["vertices"]))
                 self.assertEqual(sum(v["open"] for v in shown), want.get("open", 0))
+                self.assertEqual(sum(v["kept"] and not v["open"] for v in shown), want.get("kept", 0))
 
 
 class Rules(unittest.TestCase):

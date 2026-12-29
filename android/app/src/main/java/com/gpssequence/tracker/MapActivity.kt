@@ -401,7 +401,7 @@ class MapActivity : AppCompatActivity() {
             Polyline(stroke, AndroidGraphicFactory.INSTANCE).apply { setPoints(points(edge)) }
         }
         val degrees = graph.degrees()
-        val vertices = graph.pos.filter { it.key in graph.open || degrees[it.key] != 2 }
+        val vertices = graph.pos.filter { it.key in graph.open || it.key in graph.kept || degrees[it.key] != 2 }
             .map { VertexLayer.Vertex(place(it.value[0], it.value[1]), it.key in graph.open) }
         val layer = VertexLayer(
             vertices, graph.edges.filter { it.style.color == "danger" }.map(::points),

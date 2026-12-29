@@ -1,5 +1,5 @@
 /**
- * Urejanje poti: barve, brisanje, risanje manjkajočih povezav, radirka in neraziskana križišča.
+ * Urejanje poti: barve, brisanje, risanje manjkajočih povezav, radirka in vozlišča.
  * Vsak poseg se pošlje strežniku (/api/edits), ki vrne popravljeni graf; surove meritve ostanejo nedotaknjene.
  */
 
@@ -129,11 +129,16 @@ function pickEdge(pt, maxPx) {
   return best;
 }
 
+/** Vozlišče z dvema povezavama, ki ga ni postavil uporabnik (npr. začetek samodejne sive ceste). */
+function isHiddenVertex(v) {
+  return v.type === "joint" && !v.open && !v.kept;
+}
+
 function pickVertex(pt, maxPx) {
   if (!useGraphBundling || !currentGraph || !currentGraph.vertices) return null;
   let best = null;
   for (const v of currentGraph.vertices) {
-    if (v.type === "joint" && !v.open) continue;
+    if (isHiddenVertex(v)) continue;
     const d = map.latLngToContainerPoint([v.lat, v.lon]).distanceTo(pt);
     if (d <= maxPx && (!best || d < best.d)) best = { d, vertex: v };
   }
@@ -190,6 +195,10 @@ function simplifyLine(line) {
   return L.LineUtil.simplify(p, 0.7).map(q => [+(q.y / ky).toFixed(6), +(q.x / kx).toFixed(6)]);
 }
 
+function editVertex(lat, lon, state) {
+  sendEdits([{ op: "vertex", lat, lon, state }]);
+}
+
 function editEdge(edge, change) {
   sendEdits([{ ...change, line: simplifyLine(edge.coords), ends: ["v", "v"] }]);
 }
@@ -220,9 +229,9 @@ function openPathMenu(hit, ev) {
 
   if (hit.vertex) {
     const v = hit.vertex;
-    const mark = state => sendEdits([{ op: "vertex", lat: v.lat, lon: v.lon, state }]);
-    button("dot normal", t("vertex_done"), "", () => mark("done"), !v.open);
-    button("dot open", t("vertex_open"), "", () => mark("open"), v.open);
+    button("dot normal", t("vertex_done"), "", () => editVertex(v.lat, v.lon, "done"), !v.open);
+    button("dot open", t("vertex_open"), "", () => editVertex(v.lat, v.lon, "open"), v.open);
+    if (v.type === "joint") button("trash", t("vertex_delete"), TRASH_SVG, () => editVertex(v.lat, v.lon, "remove"));
   } else {
     const { edge, latlng } = hit;
     for (const color of ["blue", "green", "yellow", "orange", "red", "danger"]) {
@@ -232,8 +241,8 @@ function openPathMenu(hit, ev) {
     }
     button("dashed", t("path_dashed"), "<i></i>",
       () => editEdge(edge, { op: "style", color: edge.color === "gray" ? "blue" : edge.color, dashed: !edge.dashed }), edge.dashed);
-    button("dot open", t("vertex_open_here"), "",
-      () => sendEdits([{ op: "vertex", lat: latlng[0], lon: latlng[1], state: "open" }]));
+    button("dot normal", t("vertex_add"), "", () => editVertex(...latlng, "node"));
+    button("dot open", t("vertex_open_here"), "", () => editVertex(...latlng, "open"));
     button("trash", t("path_delete"), TRASH_SVG, () => editEdge(edge, { op: "erase" }));
     editOverlayLayer.addLayer(L.polyline(edge.coords, {
       renderer: editCanvas, pane: "editPane", color: "#ffffff", weight: trajectoryWeight + 5, opacity: 0.45, interactive: false
@@ -385,10 +394,12 @@ function handlePathKey(e) {
     setPathTool(key === "r" ? "draw" : "erase");
     return true;
   }
-  if (e.key === "Delete" && pathMenuTarget && pathMenuTarget.edge) {
-    const { edge } = pathMenuTarget;
+  if (e.key === "Delete" && pathMenuTarget) {
+    const { edge, vertex } = pathMenuTarget;
+    if (vertex && vertex.type !== "joint") return false;
     closePathMenu();
-    editEdge(edge, { op: "erase" });
+    if (vertex) editVertex(vertex.lat, vertex.lon, "remove");
+    else editEdge(edge, { op: "erase" });
     return true;
   }
   return false;

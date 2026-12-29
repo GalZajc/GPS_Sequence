@@ -13,7 +13,8 @@ Posegi (polja: id, t, op ...):
   erase  line, ends                  izbriše pot ali njen del
   draw   line, ends, color, dashed   ročno dorisana pot
   track  line, color, dashed         na telefonu posnet segment: pobarva ga, manjkajoče dele doda
-  vertex lat, lon, state             'open' = tu so še neraziskane poti, 'done' = ni jih več
+  vertex lat, lon, state             'open' = tu so še neraziskane poti, 'done' = ni jih več,
+                                     'node' = navadno vozlišče sredi poti, 'remove' = izbriše ga
   undo   target                      razveljavi poseg (tudi drug undo)
 "ends" pove, kje se je črta začela in končala: "v" vozlišče, "e" sredina poti, "" prosto.
 """
@@ -110,6 +111,7 @@ class Network:
         self.lat0, self.lon0 = (vs[0]["lat"], vs[0]["lon"]) if vs else origin
         self.kx = M_PER_DEG * math.cos(math.radians(self.lat0))
         self.pos, self.home, self.marked = {}, set(), set()
+        self.kept = set()  # navadna vozlišča z dvema povezavama, ki jih je postavil uporabnik
         for v in vs:
             self.pos[v["id"]] = self.xy([[v["lat"], v["lon"]]])[0]
             if v.get("type") == "home":
@@ -293,7 +295,7 @@ class Network:
     def apply(self, op):
         kind = op["op"]
         if kind == "vertex":
-            self.mark(self.xy([[op["lat"], op["lon"]]])[0], op["state"] == "open")
+            self.mark(self.xy([[op["lat"], op["lon"]]])[0], op["state"])
             return
         line = self.xy(op["line"])
         if len(line) < 2:
@@ -338,13 +340,31 @@ class Network:
                               [SNAP_VERTEX_M if k else ATTACH_FREE_M for k in inner], style)
             i = j + 1
 
-    def mark(self, p, is_open):
-        if is_open:
+    def mark(self, p, state):
+        if state == "open":
             self.marked.add(self.attach(p, "v", MARK_M))
+            return
+        if state == "node":
+            node = self.attach(p, "e", MARK_M)
+            if len(self.incident(node)) == 2:
+                self.kept.add(node)
+            return
+        if state == "remove":
+            self.simplify()  # pot naj se združi v celoti, tudi prek mest, kjer je bil izbrisan odcep
+        among = self.marked if state == "done" else \
+            [i for i in self.pos if i not in self.home and self.is_joint(self.incident(i))]
+        near = [i for i in among if math.dist(self.pos[i], p) <= SNAP_VERTEX_M]
+        if not near:
+            return
+        node = min(near, key=lambda i: math.dist(self.pos[i], p))
+        self.marked.discard(node)
+        if state == "done":
+            if len(self.incident(node)) == 2:
+                self.kept.add(node)
         else:
-            near = [i for i in self.marked if math.dist(self.pos[i], p) <= SNAP_VERTEX_M]
-            if near:
-                self.marked.discard(min(near, key=lambda i: math.dist(self.pos[i], p)))
+            self.kept.discard(node)
+            a, b = self.incident(node)
+            self.join(node, a, b, max(a, b, key=lambda e: e.length).style)
 
     def roads(self, roads):
         """Ceste samo za avtomobile pobarva sivo, razen kjer hitrost kaže, da si hodil ali kolesaril."""
@@ -393,6 +413,27 @@ class Network:
 
     # --- Čiščenje in izpis ---
 
+    def incident(self, i):
+        return [e for e in self.edges for end in (e.u, e.v) if end == i]
+
+    @staticmethod
+    def is_joint(inc):
+        return len(inc) == 2 and inc[0] is not inc[1]
+
+    def join(self, i, a, b, style):
+        """Povezavi, ki se stikata v vozlišču i, združi v eno in vozlišče odstrani."""
+        if a.v != i:
+            self.flip(a)
+        if b.u != i:
+            self.flip(b)
+        known = [(e.speed, e.length) for e in (a, b) if e.speed is not None]
+        speed = sum(v * w for v, w in known) / max(sum(w for _, w in known), 1e-9) if known else None
+        joined = Edge(a.u, b.v, np.vstack([a.pts, b.pts[1:]]), style, speed, a.manual and b.manual)
+        self.edges[self.edges.index(a)] = joined
+        self.edges.remove(b)
+        del self.pos[i]
+        return joined
+
     def simplify(self):
         """Odstrani osamljena vozlišča in združi poti, med katerima križišča ni več."""
         at = {}
@@ -407,22 +448,22 @@ class Network:
                 if i not in self.home:
                     del self.pos[i]
                 continue
-            if len(inc) != 2 or inc[0] is inc[1] or i in self.home or inc[0].style != inc[1].style:
+            if not self.is_joint(inc) or i in self.home or i in self.kept:
                 continue
             a, b = inc
-            if a.v != i:
-                self.flip(a)
-            if b.u != i:
-                self.flip(b)
-            known = [(e.speed, e.length) for e in (a, b) if e.speed is not None]
-            speed = sum(v * w for v, w in known) / max(sum(w for _, w in known), 1e-9) if known else None
-            joined = Edge(a.u, b.v, np.vstack([a.pts, b.pts[1:]]), a.style, speed, a.manual and b.manual)
-            self.edges[self.edges.index(a)] = joined
-            self.edges.remove(b)
-            del self.pos[i]
+            if a.style != b.style:
+                continue
+            joined = self.join(i, a, b, a.style)
             for node, old in ((a.u, a), (b.v, b)):
                 k = next(k for k, x in enumerate(at[node]) if x is old)
                 at[node][k] = joined
+
+    def keep_borders(self):
+        """Meja ročno določenih barv je vidno vozlišče; samodejna siva cesta ga ne naredi."""
+        for i in self.pos:
+            inc = self.incident(i)
+            if self.is_joint(inc) and inc[0].style != inc[1].style and "gray" not in (inc[0].style[0], inc[1].style[0]):
+                self.kept.add(i)
 
     @staticmethod
     def flip(e):
@@ -438,7 +479,8 @@ class Network:
             d = degree.get(i, 0)
             (lat, lon), = self.latlon(p[None])
             kind = "home" if i in self.home else "terminal" if d == 1 else "joint" if d == 2 else "junction"
-            vertices.append({"id": i, "lat": lat, "lon": lon, "degree": d, "type": kind, "open": i in self.marked})
+            vertices.append({"id": i, "lat": lat, "lon": lon, "degree": d, "type": kind,
+                             "open": i in self.marked, "kept": d == 2 and i in self.kept})
         edges = []
         for k, e in enumerate(self.edges):
             if e.changed:
@@ -496,6 +538,7 @@ def apply_edits(graph, ops, roads=()):
     for op in current:
         net.apply(op)
     net.simplify()
+    net.keep_borders()
     return {**net.to_graph(graph), "history": history(ops)}
 
 
@@ -510,7 +553,7 @@ def validate(op):
     if kind == "undo":
         return isinstance(op.get("target"), str)
     if kind == "vertex":
-        return op.get("state") in ("open", "done") and point([op.get("lat"), op.get("lon")])
+        return op.get("state") in ("open", "done", "node", "remove") and point([op.get("lat"), op.get("lon")])
     if kind not in ("style", "erase", "draw", "track"):
         return False
     line, ends = op.get("line"), op.get("ends", ["", ""])

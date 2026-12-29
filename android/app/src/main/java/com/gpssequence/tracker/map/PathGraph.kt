@@ -72,6 +72,8 @@ class PathGraph(val lat0: Double, val lon0: Double) {
     val pos = LinkedHashMap<Int, DoubleArray>()
     val edges = ArrayList<Edge>()
     val open = LinkedHashSet<Int>()
+    /** Navadna vozlišča z dvema povezavama, ki jih je postavil uporabnik ali ločijo dve ročni barvi. */
+    val kept = HashSet<Int>()
     val home = HashSet<Int>()
     private var nextId = 0
 
@@ -92,6 +94,22 @@ class PathGraph(val lat0: Double, val lon0: Double) {
 
     fun degrees(): Map<Int, Int> = incident().mapValues { it.value.size }
 
+    /** Povezavi, ki se stikata v vozlišču [i], združi v eno s slogom [style] in vozlišče odstrani. */
+    fun join(i: Int, a: Edge, b: Edge, style: PathStyle): Edge {
+        if (a.v != i) a.reverse()
+        if (b.u != i) b.reverse()
+        val la = a.length
+        val f = la / max(la + b.length, 1e-9)
+        val joined = Edge(a.u, b.v, a.x + b.x.drop(1), a.y + b.y.drop(1)).copyStyle(a)
+        joined.style = style
+        joined.weight = f * a.weight + (1 - f) * b.weight
+        joined.speed = if (a.speed.isNaN()) b.speed else if (b.speed.isNaN()) a.speed else f * a.speed + (1 - f) * b.speed
+        edges[edges.indexOfFirst { it === a }] = joined
+        edges.removeAt(edges.indexOfFirst { it === b })
+        pos.remove(i)
+        return joined
+    }
+
     /** Odstrani osamljena vozlišča in združi poti, med katerima križišča ni več. */
     fun simplify() {
         val at = incident()
@@ -102,23 +120,22 @@ class PathGraph(val lat0: Double, val lon0: Double) {
                 if (i !in home) pos.remove(i)
                 continue
             }
-            if (inc.size != 2 || inc[0] === inc[1] || i in home || inc[0].style != inc[1].style) continue
+            if (inc.size != 2 || inc[0] === inc[1] || i in home || i in kept) continue
             val (a, b) = inc
-            if (a.v != i) a.reverse()
-            if (b.u != i) b.reverse()
-            val la = a.length
-            val lb = b.length
-            val f = la / max(la + lb, 1e-9)
-            val joined = Edge(a.u, b.v, a.x + b.x.drop(1), a.y + b.y.drop(1)).copyStyle(a)
-            joined.weight = f * a.weight + (1 - f) * b.weight
-            joined.speed = if (a.speed.isNaN()) b.speed else if (b.speed.isNaN()) a.speed else f * a.speed + (1 - f) * b.speed
-            edges[edges.indexOfFirst { it === a }] = joined
-            edges.removeAt(edges.indexOfFirst { it === b })
-            pos.remove(i)
+            if (a.style != b.style) continue
+            val joined = join(i, a, b, a.style)
             for ((node, old) in listOf(a.u to a, b.v to b)) {
                 val list = at.getValue(node)
                 list[list.indexOfFirst { it === old }] = joined
             }
+        }
+    }
+
+    /** Meja ročno določenih barv je vidno vozlišče; samodejna siva cesta ga ne naredi. */
+    fun keepBorders() {
+        for ((i, inc) in incident()) {
+            if (inc.size != 2 || inc[0] === inc[1] || inc[0].style == inc[1].style) continue
+            if (inc.none { it.style.color == "gray" }) kept.add(i)
         }
     }
 

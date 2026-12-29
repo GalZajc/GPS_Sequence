@@ -60,11 +60,12 @@ class PathEditsTest {
         assertEquals("križišča", want.getInt("junction"), g.pos.keys.count { (deg[it] ?: 0) > 2 })
         assertEquals("konci", want.getInt("terminal"), g.pos.keys.count { deg[it] == 1 })
         assertEquals("odprta", want.optInt("open"), g.open.size)
+        assertEquals("bela", want.optInt("kept"), g.kept.count { it !in g.open && deg[it] == 2 })
     }
 
     @Test fun sharedCases() {
         val cases = objects(JSONArray(javaClass.getResource("/path_edits_cases.json")!!.readText()))
-        assertEquals(true, cases.size >= 24)
+        assertEquals(true, cases.size >= 34)
         val failures = cases.mapNotNull { case ->
             runCatching { check(case) }.exceptionOrNull()?.let { "${case.getString("name")}: $it" }
         }

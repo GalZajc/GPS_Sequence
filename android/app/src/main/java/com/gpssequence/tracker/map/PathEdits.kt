@@ -77,6 +77,7 @@ class PathEdits(private val g: PathGraph) {
             edits.roads(roads)
             active(ops).forEach(edits::apply)
             g.simplify()
+            g.keepBorders()
         }
     }
 
@@ -246,7 +247,7 @@ class PathEdits(private val g: PathGraph) {
     }
 
     private fun apply(op: PathEdit) {
-        if (op.op == "vertex") return mark(g.toX(op.lon[0]), g.toY(op.lat[0]), op.state == "open")
+        if (op.op == "vertex") return mark(g.toX(op.lon[0]), g.toY(op.lat[0]), op.state)
         if (op.lat.size < 2) return
         val line = Edge(-1, -1, DoubleArray(op.lon.size) { g.toX(op.lon[it]) }, DoubleArray(op.lat.size) { g.toY(op.lat[it]) })
         val p = PathGraph.sample(line, STEP_M)
@@ -284,12 +285,30 @@ class PathEdits(private val g: PathGraph) {
         }
     }
 
-    private fun mark(x: Double, y: Double, isOpen: Boolean) {
-        if (isOpen) {
+    private fun mark(x: Double, y: Double, state: String) {
+        if (state == "open") {
             g.open.add(attach(x, y, "v", MARK_M))
-        } else {
-            fun d(i: Int) = g.pos.getValue(i).let { hypot(it[0] - x, it[1] - y) }
-            g.open.filter { d(it) <= SNAP_VERTEX_M }.minByOrNull(::d)?.let(g.open::remove)
+            return
+        }
+        if (state == "node") {
+            val node = attach(x, y, "e", MARK_M)
+            if (g.degrees()[node] == 2) g.kept.add(node)
+            return
+        }
+        if (state == "remove") g.simplify()  // pot naj se združi v celoti, tudi prek mest, kjer je bil izbrisan odcep
+        fun d(i: Int) = g.pos.getValue(i).let { hypot(it[0] - x, it[1] - y) }
+        val at = g.incident()
+        val among = if (state == "done") g.open else g.pos.keys.filter { i ->
+            i !in g.home && at[i]?.let { it.size == 2 && it[0] !== it[1] } == true
+        }
+        val node = among.filter { d(it) <= SNAP_VERTEX_M }.minByOrNull(::d) ?: return
+        g.open.remove(node)
+        if (state == "done") {
+            if (at[node]?.size == 2) g.kept.add(node)
+        } else if (state == "remove") {
+            g.kept.remove(node)
+            val (a, b) = at.getValue(node)
+            g.join(node, a, b, if (a.length >= b.length) a.style else b.style)
         }
     }
 

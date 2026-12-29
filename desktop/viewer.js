@@ -211,6 +211,8 @@ const I18N = {
     vertex_open: "Tu so še neraziskane poti",
     vertex_open_here: "Tu se odcepi neraziskana pot",
     vertex_done: "Vse poti od tod so raziskane",
+    vertex_add: "Dodaj navadno vozlišče",
+    vertex_delete: "Izbriši vozlišče in združi pot (Delete)",
     tool_draw: "Doriši manjkajočo pot: povleci od poti do poti (R)",
     tool_erase: "Radirka: povleci po delu poti (E)",
     sc_k_click: "Klik na pot",
@@ -339,6 +341,8 @@ const I18N = {
     vertex_open: "Unexplored paths start here",
     vertex_open_here: "An unexplored path branches off here",
     vertex_done: "All paths from here are explored",
+    vertex_add: "Add a plain vertex",
+    vertex_delete: "Delete the vertex and join the path (Delete)",
     tool_draw: "Draw a missing path: drag from path to path (R)",
     tool_erase: "Eraser: drag along part of a path (E)",
     sc_k_click: "Click on path",
@@ -1249,8 +1253,7 @@ function renderGraphVerticesOnMap() {
   if (!useGraphBundling || !showGraphVertices || !currentGraph || !currentGraph.vertices) return;
 
   for (const v of currentGraph.vertices) {
-    // Sprememba barve sredi poti ni križišče; neraziskana križišča pa so vidna vedno.
-    if (v.type === "joint" && !v.open) continue;
+    if (isHiddenVertex(v)) continue;
 
     let fillColor = "#ffffff";
     let borderColor = PATH_COLOR;
@@ -1264,6 +1267,8 @@ function renderGraphVerticesOnMap() {
       labelType = currentLang === "en" ? "Home Hub" : "Domače izhodišče";
     } else if (v.type === "terminal") {
       labelType = currentLang === "en" ? "End of path" : "Konec poti";
+    } else if (v.type === "joint") {
+      labelType = currentLang === "en" ? "Vertex on path" : "Vozlišče na poti";
     }
 
     if (v.open) {
