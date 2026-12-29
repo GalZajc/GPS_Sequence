@@ -4,7 +4,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Test
-import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
 
@@ -27,12 +26,7 @@ class PathEditsTest {
             val line = dense(points(e.getJSONArray("line")))
             g.edges.add(PathGraph.Edge(
                 e.getInt("u"), e.getInt("v"), line.map { it.first }.toDoubleArray(), line.map { it.second }.toDoubleArray()
-            ).apply {
-                objects(e.optJSONArray("passages")).firstOrNull()?.let {
-                    speed = abs(it.getDouble("s_end") - it.getDouble("s_start")) * length /
-                            ((it.getLong("t_end") - it.getLong("t_start")) / 1000.0)
-                }
-            })
+            ))
         }
         val ops = objects(case.getJSONArray("ops")).mapIndexed { i, o ->
             if (!o.has("id")) o.put("id", "$i")

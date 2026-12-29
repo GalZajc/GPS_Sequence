@@ -2,7 +2,7 @@ package com.gpssequence.tracker.map
 
 import com.gpssequence.tracker.map.PathNetwork.Companion.HUB_MIN_EXCURSION_M
 import com.gpssequence.tracker.map.PathNetwork.Companion.HUB_RADIUS_M
-import com.gpssequence.tracker.map.PathNetwork.Companion.JUMP_M
+import com.gpssequence.tracker.map.PathNetwork.Companion.connected
 import com.gpssequence.tracker.map.PathNetwork.Companion.distance
 import com.gpssequence.tracker.map.PathNetwork.Companion.movingRuns
 import kotlin.math.abs
@@ -11,7 +11,7 @@ object LastWalk {
     /**
      * Pot, odkar je bil telefon nazadnje doma; če je spet doma, zadnji izhod od doma. [fixes] naj
      * vsebuje le najdaljše dovoljeno obdobje, [home] je [lat, lon] ali null, če dom še ni znan.
-     * Postanki se ne rišejo, čez luknjo v meritvah, daljšo od JUMP_M, se črta prekine.
+     * Postanki se ne rišejo, čez luknjo v meritvah, ki je ni mogoče premostiti, se črta prekine.
      */
     fun find(fixes: List<Fix>, home: DoubleArray?, smoothS: Double): List<List<Fix>> {
         var runs = movingRuns(fixes)
@@ -28,10 +28,8 @@ object LastWalk {
         }
 
         val segments = ArrayList<MutableList<Fix>>()
-        for (run in runs) {
-            val first = fixes[run.first]
-            val previous = segments.lastOrNull()?.last()
-            if (previous == null || distance(previous.lat, previous.lon, first.lat, first.lon) > JUMP_M) {
+        for ((k, run) in runs.withIndex()) {
+            if (k == 0 || !connected(fixes, runs[k - 1].last, run.first)) {
                 segments.add(ArrayList())
             }
             segments.last().addAll(fixes.subList(run.first, run.last + 1))

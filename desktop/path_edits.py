@@ -4,7 +4,7 @@ Ročni popravki poti (barve, brisanje, risanje, radirka, neraziskana križišča
 
 Popravki so dnevnik posegov, ki se ob vsakem prikazu znova uporabijo na izračunanem grafu. Surovih
 meritev nikoli ne spreminjajo. Vsak poseg je zapisan s koordinatami in ne s številko povezave, zato
-velja tudi potem, ko novi sprehodi graf spremenijo, in enako na telefonu, ki poti računa drugače.
+velja tudi potem, ko novi sprehodi graf spremenijo, in enako na telefonu, ki poti računa sam.
 Ista pravila izvaja android/.../map/PathEdits.kt; obe izvedbi preverja skupna datoteka
 android/app/src/test/resources/path_edits_cases.json.
 
@@ -49,12 +49,12 @@ M_PER_DEG = 111_194.93
 
 
 class Edge:
-    __slots__ = ("u", "v", "pts", "style", "passages", "manual", "changed", "base")
+    __slots__ = ("u", "v", "pts", "style", "speed", "manual", "changed", "base")
 
-    def __init__(self, u, v, pts, style=NORMAL, passages=(), manual=False, changed=True, base=None):
+    def __init__(self, u, v, pts, style=NORMAL, speed=None, manual=False, changed=True, base=None):
         self.u, self.v, self.pts = u, v, pts
         self.style = style
-        self.passages = list(passages)
+        self.speed = speed      # povprečna hitrost v m/s; None pri ročno dorisani poti
         self.manual = manual
         self.changed = changed
         self.base = base
@@ -116,7 +116,7 @@ class Network:
                 self.home.add(v["id"])
         self.edges = [
             Edge(e["u"], e["v"], self.xy(e["coords"]), (e.get("color", "blue"), bool(e.get("dashed"))),
-                 e.get("passages", ()), changed=False, base=e)
+                 e.get("speed"), changed=False, base=e)
             for e in graph["edges"] if len(e["coords"]) >= 2
         ]
         self.next_id = max(self.pos, default=-1) + 1
@@ -145,19 +145,8 @@ class Network:
             return edge.v, edge, None
         left, right = _cut(edge.pts, cum, 0, s), _cut(edge.pts, cum, s, total)
         node = self.add_vertex(left[-1])
-        f = s / total
-        pa, pb = [], []
-        for p in edge.passages:
-            s0, s1 = p["s_start"], p["s_end"]
-            for lo, hi, out in ((0.0, f, pa), (f, 1.0, pb)):
-                a, b = np.clip([s0, s1], lo, hi)
-                if abs(b - a) < 1e-4:
-                    continue
-                time = lambda q: p["t_start"] + (q - s0) / (s1 - s0) * (p["t_end"] - p["t_start"])
-                out.append({**p, "t_start": int(round(time(a))), "t_end": int(round(time(b))),
-                            "s_start": (a - lo) / (hi - lo), "s_end": (b - lo) / (hi - lo)})
-        a = Edge(edge.u, node, left, edge.style, pa, edge.manual)
-        b = Edge(node, edge.v, right, edge.style, pb, edge.manual)
+        a = Edge(edge.u, node, left, edge.style, edge.speed, edge.manual)
+        b = Edge(node, edge.v, right, edge.style, edge.speed, edge.manual)
         k = self.edges.index(edge)
         self.edges[k:k + 1] = [a, b]
         return node, a, b
@@ -372,9 +361,7 @@ class Network:
         if not near.edges:
             return
         for e in list(self.edges):
-            speeds = [abs(q["s_end"] - q["s_start"]) * e.length / max((q["t_end"] - q["t_start"]) / 1000, 1)
-                      for q in e.passages]
-            if speeds and np.median(speeds) < ROAD_MIN_SPEED:
+            if e.speed is not None and e.speed < ROAD_MIN_SPEED:
                 continue
             p, runs = near.match(e.pts, ROAD_MATCH_M, ROAD_ALIGNMENT, 0.0)
             on = np.zeros(len(p), dtype=bool)
@@ -427,9 +414,9 @@ class Network:
                 self.flip(a)
             if b.u != i:
                 self.flip(b)
-            la, lb = a.length, b.length
-            joined = Edge(a.u, b.v, np.vstack([a.pts, b.pts[1:]]), a.style, manual=a.manual and b.manual)
-            joined.passages = self.join_passages(a.passages, b.passages, la / max(la + lb, 1e-9))
+            known = [(e.speed, e.length) for e in (a, b) if e.speed is not None]
+            speed = sum(v * w for v, w in known) / max(sum(w for _, w in known), 1e-9) if known else None
+            joined = Edge(a.u, b.v, np.vstack([a.pts, b.pts[1:]]), a.style, speed, a.manual and b.manual)
             self.edges[self.edges.index(a)] = joined
             self.edges.remove(b)
             del self.pos[i]
@@ -440,23 +427,6 @@ class Network:
     @staticmethod
     def flip(e):
         e.u, e.v, e.pts, e.changed = e.v, e.u, e.pts[::-1], True
-        e.passages = [{**p, "s_start": 1 - p["s_start"], "s_end": 1 - p["s_end"], "dir": -p.get("dir", 1)}
-                      for p in e.passages]
-
-    @staticmethod
-    def join_passages(pa, pb, f):
-        scaled = [{**p, "s_start": lo + p["s_start"] * w, "s_end": lo + p["s_end"] * w}
-                  for ps, lo, w in ((pa, 0.0, f), (pb, f, 1 - f)) for p in ps]
-        scaled.sort(key=lambda p: p["t_start"])
-        out = []
-        for p in scaled:
-            q = out[-1] if out else None
-            if q and abs(p["t_start"] - q["t_end"]) <= 5000 and abs(p["s_start"] - q["s_end"]) < 0.02 \
-                    and p.get("dir") == q.get("dir"):
-                q["t_end"], q["s_end"] = p["t_end"], p["s_end"]
-            else:
-                out.append(p)
-        return out
 
     def to_graph(self, graph):
         degree = {}
@@ -476,11 +446,10 @@ class Network:
                 s, cum = np.linspace(0, e.length, n), e.cum
                 pts = np.column_stack([np.interp(s, cum, e.pts[:, 0]), np.interp(s, cum, e.pts[:, 1])])
                 coords, length = self.latlon(pts), round(e.length, 1)
-                passages = [{**p, "s_start": round(float(p["s_start"]), 4), "s_end": round(float(p["s_end"]), 4)}
-                            for p in e.passages]
             else:
-                coords, length, passages = e.base["coords"], e.base.get("length_m", round(e.length, 1)), e.passages
-            edges.append({"id": k, "u": e.u, "v": e.v, "length_m": length, "coords": coords, "passages": passages,
+                coords, length = e.base["coords"], e.base.get("length_m", round(e.length, 1))
+            edges.append({"id": k, "u": e.u, "v": e.v, "length_m": length, "coords": coords,
+                          "speed": None if e.speed is None else round(e.speed, 2),
                           "color": e.style[0], "dashed": e.style[1], "manual": e.manual})
         return {**graph, "vertices": vertices, "edges": edges}
 

@@ -8,14 +8,21 @@ ter servira spletni pregledovalnik na http://localhost:8050.
 import os
 import sys
 import json
+import socket
 import threading
+import time
+import urllib.error
 import urllib.parse
+import urllib.request
+from datetime import datetime, timezone
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = 8050
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
+
+from walk_store import WalkStore
 
 # V primeru zagona z pythonw.exe (brez konzole) preusmeri stdout/stderr v devnull
 if sys.stdout is None:
@@ -31,6 +38,12 @@ GDRIVE_EDITS_DIR = r"G:\Moj disk\gps_sequence_popravki"
 FALLBACK_EDITS_DIR = os.path.join(SCRIPT_DIR, "popravki")
 ROADS_FILE = os.path.join(SCRIPT_DIR, "..", "skupno", "ceste_avtomobili.json")
 MAX_EDIT_BYTES = 2_000_000
+
+def code_version():
+    """Čas zadnje spremembe strežniške kode; po njem nov zagon prepozna, ali že tekoči strežnik uporablja staro."""
+    return str(max(os.stat(os.path.join(SCRIPT_DIR, f)).st_mtime_ns for f in os.listdir(SCRIPT_DIR) if f.endswith(".py")))
+
+VERSION = code_version()
 
 def get_tracks_dir():
     if os.path.exists(GDRIVE_DIR):
@@ -50,6 +63,10 @@ def signature(tracks_dir, filename):
     names = track_files(tracks_dir) if filename in ("__ALL__", "ALL", "all") else [filename]
     stats = [(n, os.stat(os.path.join(tracks_dir, n))) for n in names]
     return json.dumps([[n, st.st_size, st.st_mtime_ns] for n, st in stats])
+
+def valid_points(path):
+    """Meritve iz datoteke brez nekdanjih testnih točk v Ljubljani."""
+    return [p for p in parse_lines(path) if p.get("time_ms") and abs(p.get("lat", 0.0) - 46.056946) > 0.001]
 
 def parse_lines(path):
     """Točke iz datoteke JSONL. Cela datoteka se razčleni naenkrat, po vrsticah le, če je katera pokvarjena."""
@@ -75,9 +92,9 @@ class GraphStore:
         self.graphs = {}
         self.marked = (None, None)   # osnovni graf in isti graf s sivimi cestami
 
-    def base(self, filename, load_points, wait=True):
+    def base(self, filename, load_walks, wait=True):
         """Graf brez popravkov in ali je zastarel. Brez `wait` raje takoj vrne prejšnjega, če nov še ni izračunan."""
-        from graph_engine import get_cached_or_build_graph, get_cached_graph
+        from graph_cache import get_cached_or_build_graph, get_cached_graph
         if not wait:
             key = signature(get_tracks_dir(), filename)
             known = self.graphs.get(filename) or get_cached_graph(filename)
@@ -88,7 +105,7 @@ class GraphStore:
             tracks_dir = get_tracks_dir()
             key = signature(tracks_dir, filename)
             if filename not in self.graphs or self.graphs[filename][0] != key:
-                self.graphs[filename] = (key, get_cached_or_build_graph(filename, key, load_points))
+                self.graphs[filename] = (key, get_cached_or_build_graph(filename, key, load_walks))
             return self.graphs[filename][1], False
 
     def edited(self, base):
@@ -104,6 +121,7 @@ class GraphStore:
         return apply_edits(marked, read_ops(get_edits_dir()))
 
 STORE = GraphStore()
+WALKS = WalkStore(valid_points)
 
 class GpsViewerHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
@@ -119,14 +137,17 @@ class GpsViewerHandler(SimpleHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
 
-        if path == "/api/tracks":
+        if path == "/api/version":
+            self.send_bytes(VERSION.encode(), "text/plain")
+        elif path == "/api/tracks":
             self.handle_api_tracks()
         elif path.startswith("/api/graph/"):
             filename = urllib.parse.unquote(path[len("/api/graph/"):])
             self.handle_api_graph(filename, wait=parsed.query == "wait=1")
-        elif path.startswith("/api/track/"):
-            filename = urllib.parse.unquote(path[len("/api/track/"):])
-            self.handle_api_track_file(filename)
+        elif path.startswith("/api/walk/"):
+            self.handle_api_walk(urllib.parse.unquote(path[len("/api/walk/"):]))
+        elif path.startswith("/api/csv/"):
+            self.handle_api_csv(urllib.parse.unquote(path[len("/api/csv/"):]), urllib.parse.parse_qs(parsed.query))
         else:
             # Serviraj statične datoteke (index.html, style.css, viewer.js)
             super().do_GET()
@@ -137,6 +158,9 @@ class GpsViewerHandler(SimpleHTTPRequestHandler):
         origin = self.headers.get("Origin")
         if origin not in (None, f"http://localhost:{PORT}", f"http://127.0.0.1:{PORT}"):
             self.send_error(403)
+        elif path == "/api/shutdown" and self.headers.get("X-GPS-Sequence"):   # glave tuja stran ne more poslati
+            self.send_bytes(b"ok", "text/plain")
+            threading.Thread(target=self.server.shutdown).start()
         elif path.startswith("/api/edits/"):
             self.handle_api_edits(urllib.parse.unquote(path[len("/api/edits/"):]))
         else:
@@ -169,7 +193,7 @@ class GpsViewerHandler(SimpleHTTPRequestHandler):
                 append_ops(get_edits_dir(), ops)
             # Popravek se pokaže takoj, tudi če so medtem prispele nove meritve, ki grafa še niso spremenile.
             known = STORE.graphs.get(filename)
-            base = known[1] if known else STORE.base(filename, lambda: self._load_points(filename)[1])[0]
+            base = known[1] if known else STORE.base(filename, lambda: WALKS.walks(self.track_paths(filename)))[0]
             self.send_json(STORE.edited(base))
         except Exception as e:
             self.send_json({"error": str(e)}, 500)
@@ -192,65 +216,110 @@ class GpsViewerHandler(SimpleHTTPRequestHandler):
         except Exception as e:
             self.send_error(500, str(e))
 
-    def _load_points(self, filename):
+    def send_bytes(self, data, content_type):
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def track_paths(self, filename):
         tracks_dir = get_tracks_dir()
-        if filename in ("__ALL__", "ALL", "all"):
-            files = [f for f in os.listdir(tracks_dir) if (f.endswith(".jsonl") or f.endswith(".json")) and not f.startswith(".")]
-            files.sort()
-            points = []
-            seen_times = set()
-            for fname in files:
-                for p in parse_lines(os.path.join(tracks_dir, fname)):
-                    t = p.get("time_ms")
-                    if t and t not in seen_times and abs(p.get("lat", 0.0) - 46.056946) > 0.001:
-                        seen_times.add(t)
-                        points.append(p)
-            points.sort(key=lambda x: x.get("time_ms", 0))
-            return tracks_dir, points
+        names = track_files(tracks_dir) if filename in ("__ALL__", "ALL", "all") else [filename]
+        return [os.path.join(tracks_dir, n) for n in names]
 
-        filepath = os.path.join(tracks_dir, filename)
-        if not os.path.exists(filepath):
-            return tracks_dir, None
-
-        # Ob prekinjeni povezavi telefon iste točke pošlje še enkrat; vsaka šteje le enkrat.
-        by_time = {p.get("time_ms"): p for p in parse_lines(filepath) if abs(p.get("lat", 0.0) - 46.056946) > 0.001}
-        points = [p for t, p in by_time.items() if t]
-        points.sort(key=lambda x: x.get("time_ms", 0))
-        return tracks_dir, points
-
-    def handle_api_track_file(self, filename):
+    def handle_api_walk(self, filename):
+        """Zglajena sled vseh premikov; mirovanje je izpuščeno (oblika je opisana v walk_store.py)."""
+        if not self.track_exists(filename):
+            self.send_error(404)
+            return
         try:
-            _, points = self._load_points(filename)
-            if points is None:
-                self.send_error(404, "Datoteka ne obstaja")
-                return
-            data = json.dumps(points).encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
+            data = WALKS.response(self.track_paths(filename))
         except Exception as e:
-            self.send_error(500, str(e))
+            self.send_json({"error": str(e)}, 500)
+            return
+        self.send_bytes(data, "application/octet-stream")
+
+    def handle_api_csv(self, filename, query):
+        """Vse surove meritve izbranega intervala, tudi mirovanje."""
+        try:
+            start, end = int(query["start"][0]), int(query["end"][0])
+        except (KeyError, ValueError):
+            self.send_error(400)
+            return
+        if not self.track_exists(filename):
+            self.send_error(404)
+            return
+        try:
+            paths = self.track_paths(filename)
+            points = {}
+            for path, (first, last) in zip(paths, WALKS.spans(paths)):
+                if first <= end and last >= start:
+                    for p in valid_points(path):
+                        if start <= p["time_ms"] <= end:
+                            points.setdefault(p["time_ms"], p)
+            rows = ["time_utc,latitude,longitude,altitude_m"]
+            for t in sorted(points):
+                p = points[t]
+                utc = p.get("time_utc") or datetime.fromtimestamp(t / 1000, timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+                rows.append(f"{utc},{p['lat']:.8f},{p['lon']:.8f},{p.get('alt') or 0:.2f}")
+        except Exception as e:
+            self.send_json({"error": str(e)}, 500)
+            return
+        self.send_bytes("\r\n".join(rows).encode(), "text/csv; charset=utf-8")
 
     def handle_api_graph(self, filename, wait):
         try:
             if not self.track_exists(filename):
                 self.send_error(404, "Datoteka ne obstaja")
                 return
-            base, stale = STORE.base(filename, lambda: self._load_points(filename)[1], wait)
+            base, stale = STORE.base(filename, lambda: WALKS.walks(self.track_paths(filename)), wait)
             self.send_json({**STORE.edited(base), "stale": stale})
         except Exception as e:
             self.send_error(500, str(e))
 
+class ViewerServer(ThreadingHTTPServer):
+    """Vrata uporablja en sam strežnik. V Windowsih bi jih sicer lahko uporabljalo več hkrati, odgovarjal pa bi najstarejši."""
+    allow_reuse_address = os.name != "nt"
+
+    def server_bind(self):
+        if os.name == "nt":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+def replace_running():
+    """Če na vratih teče strežnik z drugačno kodo, ga ustavi. Vrne False, če že teče enak."""
+    url = f"http://127.0.0.1:{PORT}/api/"
+    with urllib.request.urlopen(url + "version", timeout=5) as r:
+        if r.read().decode() == VERSION:
+            return False
+    urllib.request.urlopen(urllib.request.Request(url + "shutdown", b"", {"X-GPS-Sequence": "1"}), timeout=5).close()
+    return True
+
+def open_server():
+    """Strežnik ali None, če enak že teče."""
+    for _ in range(120):   # do 30 s: po zaprtju prejšnjega strežnika Windows vrata včasih sprosti z zamikom
+        try:
+            return ViewerServer(("127.0.0.1", PORT), GpsViewerHandler)
+        except OSError:
+            pass
+        try:
+            if not replace_running():
+                return None
+        except urllib.error.HTTPError:
+            sys.exit(f"Na vratih {PORT} teče stara različica pregledovalnika ali drug program. Zapri njeno okno in poskusi znova.")
+        except OSError:
+            pass   # nihče ne odgovarja, vrata pa še niso prosta
+        time.sleep(0.25)
+    sys.exit(f"Vrata {PORT} se niso sprostila.")
+
 def run_server():
-    server_address = ("127.0.0.1", PORT)
-    try:
-        httpd = ThreadingHTTPServer(server_address, GpsViewerHandler)
-    except OSError as e:
+    httpd = open_server()
+    if httpd is None:
         print(f"Strežnik že teče na portu {PORT}. Odpiram pregledovalnik v brskalniku...")
-        import webbrowser
-        webbrowser.open(f"http://localhost:{PORT}")
+        if "--no-browser" not in sys.argv:
+            import webbrowser
+            webbrowser.open(f"http://localhost:{PORT}")
         return
 
     tracks_dir = get_tracks_dir()
@@ -262,11 +331,12 @@ def run_server():
 
     if "--no-browser" not in sys.argv:
         import webbrowser
-        import threading
         threading.Timer(0.4, lambda: webbrowser.open(f"http://localhost:{PORT}")).start()
 
     try:
         httpd.serve_forever()
+        httpd.server_close()
+        print("Nadomestil ga je novejši strežnik.")
     except KeyboardInterrupt:
         print("\nStrežnik zaustavljen.")
 

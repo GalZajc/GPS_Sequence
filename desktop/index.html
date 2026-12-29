@@ -9,7 +9,7 @@
   
   <!-- Leaflet CSS -->
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <link rel="stylesheet" href="style.css?v=20261228_1" />
+  <link rel="stylesheet" href="style.css?v=20261229_2" />
 </head>
 <body>
 
@@ -59,7 +59,7 @@
             <option value="osm" data-i18n="opt_layer_osm">OpenStreetMap</option>
           </select>
         </div>
-        <button id="btnFitBounds" class="btn-drawer-action" data-i18n="btn_fit_bounds">🔍 Centriraj celotno pot</button>
+        <button id="btnFitBounds" class="btn-drawer-action" data-i18n="btn_fit_bounds">🔍 Centriraj izbrano sled</button>
       </div>
 
       <!-- Načini sledenja in orientacije -->
@@ -93,13 +93,13 @@
         <div class="section-title" data-i18n="sec_rendering">RENDERIRANJE IN SLED</div>
         <div class="drawer-field">
           <div class="toggle-row">
-            <label for="chkUseGraph" data-i18n="lbl_use_graph" style="color: #00e5ff; font-weight: 600;">Pametno združevanje poti (Graf)</label>
+            <label for="chkUseGraph" data-i18n="lbl_use_graph" >Ustaljene poti (temno modre)</label>
             <input type="checkbox" id="chkUseGraph" checked>
           </div>
         </div>
         <div class="drawer-field" style="margin-top: 8px;">
           <div class="toggle-row">
-            <label for="chkShowVertices" data-i18n="lbl_show_vertices">Prikaži vozlišča grafa (križišča)</label>
+            <label for="chkShowVertices" data-i18n="lbl_show_vertices">Križišča</label>
             <input type="checkbox" id="chkShowVertices" checked>
           </div>
         </div>
@@ -108,19 +108,19 @@
             <label for="maxPointsSelect" class="drawer-label" data-i18n="lbl_max_points">Maks. točk (proti štekanju):</label>
             <select id="maxPointsSelect" class="drawer-select" style="width: auto; padding: 4px 8px;">
               <option value="1000" data-i18n="opt_pts_1k">1.000 točk</option>
-              <option value="3000" selected data-i18n="opt_pts_3k">3.000 točk</option>
+              <option value="3000" data-i18n="opt_pts_3k">3.000 točk</option>
               <option value="5000" data-i18n="opt_pts_5k">5.000 točk</option>
-              <option value="10000" data-i18n="opt_pts_10k">10.000 točk</option>
+              <option value="10000" selected data-i18n="opt_pts_10k">10.000 točk</option>
               <option value="0" data-i18n="opt_pts_all">Vse točke</option>
             </select>
           </div>
         </div>
         <div class="drawer-field" style="margin-top: 8px;">
           <div class="toggle-row">
-            <label for="trajThickness" class="drawer-label" data-i18n="lbl_traj_thickness">Debelina sledi:</label>
-            <span id="trajThicknessLabel" style="font-size: 11px; font-weight: bold; color: var(--accent-blue);">2.5 px</span>
+            <label for="trajThickness" class="drawer-label" data-i18n="lbl_traj_thickness">Debelina poti:</label>
+            <span id="trajThicknessLabel" style="font-size: 11px; font-weight: bold; color: var(--accent-blue);">4 px</span>
           </div>
-          <input type="range" id="trajThickness" min="1" max="10" step="0.5" value="2.5" style="width: 100%; cursor: pointer; accent-color: var(--accent-blue);">
+          <input type="range" id="trajThickness" min="1" max="10" step="0.5" value="4" style="width: 100%; cursor: pointer; accent-color: var(--accent-blue);">
         </div>
         <div class="drawer-field" style="margin-top: 8px;">
           <div class="toggle-row">
@@ -316,7 +316,7 @@
 
   <!-- Leaflet JS -->
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <script src="paths.js?v=20261228_1"></script>
-  <script src="viewer.js?v=20261228_1"></script>
+  <script src="viewer.js?v=20261229_2"></script>
+  <script src="paths.js?v=20261229_2"></script>
 </body>
 </html>

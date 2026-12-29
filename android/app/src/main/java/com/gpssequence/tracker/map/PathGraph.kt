@@ -124,7 +124,7 @@ class PathGraph(val lat0: Double, val lon0: Double) {
 
     /**
      * Počisti šum izračunane mreže: kratke slepe odcepe, dvojne črte iste poti in več križišč tik drugo
-     * ob drugem. Meje so enake kot v desktop/graph_engine.py.
+     * ob drugem. Meje so enake kot v desktop/path_network.py.
      */
     fun clean(minSpur: Double) {
         simplify()
@@ -205,10 +205,10 @@ class PathGraph(val lat0: Double, val lon0: Double) {
 
     companion object {
         const val M_PER_DEG = 111_194.93
-        const val SLIVER_SHORT_M = 140.0
+        const val SLIVER_SHORT_M = 70.0
         const val SLIVER_LONG_M = 380.0
-        const val SLIVER_WIDTH_M = 28.0
-        const val MERGE_JUNCTIONS_M = 34.0
+        const val SLIVER_WIDTH_M = 12.0
+        const val MERGE_JUNCTIONS_M = 18.0
 
         fun project(px: Double, py: Double, x: DoubleArray, y: DoubleArray): Hit {
             var best = Double.MAX_VALUE

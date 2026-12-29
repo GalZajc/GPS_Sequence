@@ -33,3 +33,4 @@ desktop.ini
 # Osebni podatki o poteh
 desktop/popravki/
 desktop/.graph_cache.json
+desktop/.walk_cache/

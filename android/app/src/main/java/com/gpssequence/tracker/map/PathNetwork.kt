@@ -18,11 +18,25 @@ class Fix(val t: Long, val lat: Double, val lon: Double, val acc: Float, val spe
 /**
  * Mreža ustaljenih poti. Vsak nov sprehod se sproti zlije z obstoječo mrežo: kjer poteka ob že znani
  * poti, jo le rahlo popravi (tehtano povprečje), drugod doda nova vozlišča. Zato se ob odprtju
- * zemljevida obdelajo samo nove točke. Merila gibanja so enaka kot v desktop/graph_engine.py.
+ * zemljevida obdelajo samo nove točke. Postopek in meje so enaki kot v desktop/path_network.py
+ * in desktop/walk_store.py.
  */
 class PathNetwork {
     companion object {
         const val MAX_ACCURACY_M = 12f
+        /** Pri hoji (do WALK_MAX_SPEED v m/s) mora biti meritev natančnejša kot pri vožnji. */
+        const val WALK_MAX_ACCURACY_M = 8f
+        const val WALK_MAX_SPEED = 3f
+        /** Luknja, daljša od JUMP_M, se poveže, če se nadaljevanji gibanja z obeh strani srečata blizu njene sredine. */
+        const val LINK_MAX_S = 120.0
+        const val LINK_MAX_M = 300.0
+        /** Iz toliko sekund pred luknjo in po njej se oceni hitrost. */
+        const val LINK_WINDOW_S = 20.0
+        /** Največji zgrešek in največja vsota natančnosti obeh robov glede na dolžino luknje. */
+        const val LINK_MISS = 0.6
+        const val LINK_ACCURACY = 0.5
+        /** Manj natančne meritve do te meje samo zapolnijo luknje, da se pot ne prekine. */
+        const val BRIDGE_ACCURACY_M = 25f
         const val GAP_S = 10.0
         const val JUMP_M = 60.0
         const val STEP_M = 6.0
@@ -45,7 +59,7 @@ class PathNetwork {
         /** Kratek izlet mora biti izmerjen natančneje, ker ga lahko posnema odboj signala v stavbi. */
         const val HUB_SHORT_EXCURSION_M = 250.0
         const val HUB_SHORT_MAX_ACCURACY_M = 6f
-        private const val VERSION = 3
+        private const val VERSION = 5
         private const val M_PER_DEG = 111_194.93
 
         /** Odseki [začetek, konec), v katerih se telefon res premika (brez šuma pri mirovanju). */
@@ -114,6 +128,30 @@ class PathNetwork {
         fun distance(lat1: Double, lon1: Double, lat2: Double, lon2: Double) =
             hypot((lat1 - lat2) * M_PER_DEG, (lon1 - lon2) * M_PER_DEG * cos(Math.toRadians(lat1)))
 
+        /**
+         * Ali sta zaporedna konca gibanja del iste poti: blizu skupaj ali pa je med njima verjetno le izguba
+         * signala med enakomernim gibanjem. Enako kot bridgeable v desktop/walk_store.py.
+         */
+        fun connected(f: List<Fix>, last: Int, first: Int): Boolean {
+            val p = f[last]
+            val q = f[first]
+            val d = distance(p.lat, p.lon, q.lat, q.lon)
+            if (d <= JUMP_M) return true
+            val dt = (q.t - p.t) / 1000.0
+            if (dt > LINK_MAX_S || d > LINK_MAX_M || p.acc + q.acc > LINK_ACCURACY * d) return false
+            var a = last
+            while (a > 0 && p.t - f[a - 1].t <= LINK_WINDOW_S * 1000) a--
+            var b = first
+            while (b < f.size - 1 && f[b + 1].t - q.t <= LINK_WINDOW_S * 1000) b++
+            val before = max((p.t - f[a].t) / 1000.0, 1.0)
+            val after = max((f[b].t - q.t) / 1000.0, 1.0)
+            // Od vsakega roba pol časa naprej oziroma nazaj z dotedanjo hitrostjo; ostane zgrešek na sredini.
+            fun miss(value: (Fix) -> Double) =
+                value(q) - value(p) - ((value(p) - value(f[a])) / before + (value(f[b]) - value(q)) / after) * dt / 2
+            val missX = miss { it.lon } * M_PER_DEG * cos(Math.toRadians(p.lat))
+            return hypot(missX, miss { it.lat } * M_PER_DEG) <= LINK_MISS * d
+        }
+
         fun load(file: File): PathNetwork? = try {
             DataInputStream(file.inputStream().buffered()).use { d ->
                 if (d.readInt() != VERSION) return null
@@ -162,7 +200,7 @@ class PathNetwork {
     }
 
     fun addFixes(all: List<Fix>) {
-        val f = all.filter { it.acc <= MAX_ACCURACY_M }
+        val f = all.filter { it.acc <= BRIDGE_ACCURACY_M }
         if (f.isEmpty()) return
         if (lat0.isNaN()) { lat0 = f[0].lat; lon0 = f[0].lon }
         val x = DoubleArray(f.size) { (f[it].lon - lon0) * kx }
@@ -176,10 +214,11 @@ class PathNetwork {
         // Kratka prekinitev (postanek, izguba signala) ne razreže sprehoda na nepovezane kose.
         var trip = ArrayList<Int>()
         fun finish() {
-            if (hub == null) addTrip(f, x, y, trip) else excursions(f, trip) { hypot(x[it] - hubX, y[it] - hubY) }.forEach { addTrip(f, x, y, it) }
+            val walks = if (hub == null) listOf(trip) else excursions(f, trip) { hypot(x[it] - hubX, y[it] - hubY) }
+            for (walk in walks) addTrip(f, x, y, accurate(f, x, y, walk))
         }
         for (run in movingRuns(f)) {
-            if (trip.isNotEmpty() && hypot(x[run.first] - x[trip.last()], y[run.first] - y[trip.last()]) > JUMP_M) {
+            if (trip.isNotEmpty() && !connected(f, trip.last(), run.first)) {
                 finish()
                 trip = ArrayList()
             }
@@ -207,6 +246,25 @@ class PathNetwork {
         return out
     }
 
+    /**
+     * Natančne meritve sprehoda. Kjer jih ni dlje kot JUMP_M, luknjo zapolnijo manj natančne. Skoki, ki
+     * še ostanejo, so premostljivi (bridgeable) in se povežejo naravnost.
+     */
+    private fun accurate(f: List<Fix>, x: DoubleArray, y: DoubleArray, trip: List<Int>): List<Int> {
+        fun jump(a: Int, b: Int) = hypot(x[a] - x[b], y[a] - y[b]) > JUMP_M
+        val good = trip.indices.filter {
+            val p = f[trip[it]]
+            p.acc <= if (p.speed < WALK_MAX_SPEED) WALK_MAX_ACCURACY_M else MAX_ACCURACY_M
+        }
+        if (good.size < 5) return emptyList()
+        val used = arrayListOf(trip[good[0]])
+        for (k in 1 until good.size) {
+            if (jump(trip[good[k - 1]], trip[good[k]])) used.addAll(trip.subList(good[k - 1] + 1, good[k]))
+            used.add(trip[good[k]])
+        }
+        return used
+    }
+
     /** Od roba domačega kroga do prve točke, ki je domu skoraj najbližje; tavanje pri domu se izpusti. */
     private fun approach(d: DoubleArray, edge: Int, step: Int): Int {
         var closest = d[edge]
@@ -226,6 +284,7 @@ class PathNetwork {
     fun hub(): DoubleArray? = hubXY()?.let { (x, y) -> doubleArrayOf(lat0 + y / M_PER_DEG, lon0 + x / kx) }
 
     private fun addTrip(f: List<Fix>, rawX: DoubleArray, rawY: DoubleArray, trip: List<Int>) {
+        if (trip.size < 5) return
         // Glajenje (drseče povprečje 5 meritev) in prevzorčenje na enakomeren korak.
         val n = trip.size
         fun smooth(v: DoubleArray) = DoubleArray(n) { i ->

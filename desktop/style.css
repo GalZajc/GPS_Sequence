@@ -403,8 +403,6 @@ body, html {
   justify-content: flex-end;
   gap: 1px;
   background: rgba(10, 10, 14, var(--timeline-opacity, 0.75)) !important;
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
   padding: 2px 8px 4px 8px !important;
   border-radius: 0 !important;
   margin: 0 !important;
@@ -834,7 +832,6 @@ body, html {
   z-index: 2000;
   pointer-events: none;
   background: rgba(14, 14, 18, 0.94);
-  backdrop-filter: blur(8px);
   border: 1px solid var(--accent-blue);
   border-radius: 8px;
   padding: 8px 12px;

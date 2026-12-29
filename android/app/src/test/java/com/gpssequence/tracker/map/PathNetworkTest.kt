@@ -86,6 +86,44 @@ class PathNetworkTest {
         assertEquals(1, net.polylines().size)
     }
 
+    /** 100 m slabega signala ne prekine poti, sama slaba hoja pa je ne nariše. */
+    @Test
+    fun poorSignalOnlyBridgesGaps() {
+        fun poor(range: LongRange) = walk(0, 600, 0.0).map { Fix(it.t, it.lat, it.lon, if (it.t in range) 20f else 4f, it.speed) }
+        assertEquals(1, PathNetwork().apply { addFixes(poor(200_000L..272_000L)) }.polylines().size)
+        assertTrue(PathNetwork().apply { addFixes(poor(0L..600_000L)) }.polylines().isEmpty())
+    }
+
+    /** Izguba signala med enakomerno hojo se premosti; po spremembi smeri ali predolgi luknji pot ni znana. */
+    @Test
+    fun lostSignalIsBridgedOnlyWhenSteady() {
+        fun pieces(gapS: Int, turn: Boolean): Int {
+            val before = walk(0, 200, 0.0)
+            val end = before.last()
+            val after = List(200) { i ->
+                val s = gapS + i
+                if (turn) Fix(end.t + s * 1000L, end.lat + 1.4 * gapS / 111_195.0, end.lon - 1.4 * i / 77_240.0, 4f, 1.4f)
+                else Fix(end.t + s * 1000L, end.lat, end.lon + 1.4 * s / 77_240.0, 4f, 1.4f)
+            }
+            return PathNetwork().apply { addFixes(before + after) }.polylines().size
+        }
+        assertEquals(1, pieces(100, false))
+        assertEquals(2, pieces(100, true))
+        assertEquals(2, pieces(200, false))
+    }
+
+    /** Stezi, ki tečeta 25 m narazen, ostaneta ločeni; sprehoda 8 m narazen sta ista pot. */
+    @Test
+    fun parallelPathsStaySeparate() {
+        fun bow(startMs: Long, width: Double) = walk(startMs, 300, 0.0).mapIndexed { i, p ->
+            val side = width * minOf(1.0, minOf(i, 299 - i) / 60.0)
+            Fix(p.t, p.lat + side / 111_195.0, p.lon, p.acc, p.speed)
+        }
+        fun paths(width: Double) = PathNetwork().apply { addFixes(walk(0, 300, 0.0)); addFixes(bow(10_000_000, width)) }.polylines().size
+        assertTrue(paths(25.0) >= 2)
+        assertEquals(1, paths(8.0))
+    }
+
     @Test
     fun saveAndLoadKeepsNetwork() {
         val net = PathNetwork().apply { addFixes(walk(0, 600, 0.0)); lastId = 42 }

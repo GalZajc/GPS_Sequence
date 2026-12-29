@@ -5,7 +5,7 @@
 
 // --- Parametri ---
 const PATH_COLORS = {
-  blue: null, // barva običajne sledi
+  blue: PATH_COLOR,
   green: "#35e04a",
   yellow: "#ffe600",
   orange: "#ff9100",
@@ -24,7 +24,9 @@ const WARNING_SVG = '<svg viewBox="0 0 16 15" width="16" height="15"><path d="M8
 
 const TRASH_SVG = '<svg viewBox="0 0 16 16" width="14" height="14"><path d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4M6.7 6.5v4.5M9.3 6.5v4.5" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>';
 
-let styledPathsLayer = null;   // vse barve razen običajne modre
+let pathsLayer = null;         // ustaljene poti vseh barv
+let pathsCanvas = null;
+let editCanvas = null;
 let editOverlayLayer = null;   // izbrana pot in predogled poteze
 let pathTool = null;           // null | "draw" | "erase"
 let pathMenuTarget = null;     // { edge } ali { vertex }
@@ -34,28 +36,27 @@ function edgeKey(edge) {
   return `${edge.color || "blue"}${edge.dashed ? "-" : ""}`;
 }
 
-/** Nariše dele poti, ki niso običajne modre barve. `parts` je seznam { edge, coords }. */
-function renderStyledPaths(parts) {
-  styledPathsLayer.clearLayers();
+function drawPathEdges(edges) {
+  pathsLayer.clearLayers();
   const groups = new Map();
-  for (const part of parts) {
-    const key = edgeKey(part.edge);
-    if (key === "blue") continue;
-    if (!groups.has(key)) groups.set(key, { edge: part.edge, lines: [] });
-    groups.get(key).lines.push(part.coords);
+  for (const edge of edges) {
+    const key = edgeKey(edge);
+    if (!groups.has(key)) groups.set(key, { edge, lines: [] });
+    groups.get(key).lines.push(edge.coords);
   }
   for (const { edge, lines } of groups.values()) {
-    styledPathsLayer.addLayer(L.polyline(lines, {
-      color: PATH_COLORS[edge.color] || activePolyline.options.color,
+    pathsLayer.addLayer(L.polyline(lines, {
+      renderer: pathsCanvas,
+      pane: "pathsPane",
+      color: PATH_COLORS[edge.color] || PATH_COLOR,
       weight: trajectoryWeight,
       opacity: 0.95,
       dashArray: edge.dashed ? `${trajectoryWeight * 2.5} ${trajectoryWeight * 2.5}` : null,
       lineCap: edge.dashed ? "butt" : "round",
-      smoothFactor: 0,
       interactive: false
     }));
     if (edge.color === "danger") {
-      lines.forEach(line => warningPositions(line).forEach(p => styledPathsLayer.addLayer(L.marker(p, {
+      lines.forEach(line => warningPositions(line).forEach(p => pathsLayer.addLayer(L.marker(p, {
         icon: L.divIcon({ className: "path-warning-icon", html: WARNING_SVG, iconSize: [16, 15], iconAnchor: [8, 8] }),
         interactive: false
       }))));
@@ -115,11 +116,8 @@ function projectOnEdge(edge, pt) {
   return best;
 }
 
-/** Trenutno narisane poti; med urejanjem z orodjem je vidna cela mreža. */
 function visibleEdges() {
-  if (!useGraphBundling || !currentGraph || !currentGraph.edges) return [];
-  if (pathTool) return currentGraph.edges;
-  return [...new Set(shownPathParts.map(p => p.edge))];
+  return useGraphBundling && currentGraph && currentGraph.edges ? currentGraph.edges : [];
 }
 
 function pickEdge(pt, maxPx) {
@@ -132,11 +130,10 @@ function pickEdge(pt, maxPx) {
 }
 
 function pickVertex(pt, maxPx) {
-  if (!currentGraph || !currentGraph.vertices) return null;
-  const ids = new Set(visibleEdges().flatMap(e => [e.u, e.v]));
+  if (!useGraphBundling || !currentGraph || !currentGraph.vertices) return null;
   let best = null;
   for (const v of currentGraph.vertices) {
-    if (!v.open && (!ids.has(v.id) || v.type === "joint")) continue;
+    if (v.type === "joint" && !v.open) continue;
     const d = map.latLngToContainerPoint([v.lat, v.lon]).distanceTo(pt);
     if (d <= maxPx && (!best || d < best.d)) best = { d, vertex: v };
   }
@@ -175,9 +172,7 @@ async function postEdits(ops) {
     });
     const graph = await res.json();
     if (!res.ok) throw new Error(graph.error || res.status);
-    currentGraph = graph;
-    lastRenderedVertexSignature = "";
-    renderPathOnMap();
+    setGraph(graph);
   } catch (err) {
     flashCenterIndicator(`${t("toast_edit_failed")} ${err.message}`);
   }
@@ -231,7 +226,7 @@ function openPathMenu(hit, ev) {
   } else {
     const { edge, latlng } = hit;
     for (const color of ["blue", "green", "yellow", "orange", "red", "danger"]) {
-      const hex = PATH_COLORS[color] || "#00b0ff";
+      const hex = PATH_COLORS[color];
       button("swatch", t(`path_${color}`), `<i style="background:${hex}"></i>${color === "danger" ? WARNING_SVG : ""}`,
         () => editEdge(edge, { op: "style", color, dashed: !!edge.dashed }), edge.color === color);
     }
@@ -241,7 +236,7 @@ function openPathMenu(hit, ev) {
       () => sendEdits([{ op: "vertex", lat: latlng[0], lon: latlng[1], state: "open" }]));
     button("trash", t("path_delete"), TRASH_SVG, () => editEdge(edge, { op: "erase" }));
     editOverlayLayer.addLayer(L.polyline(edge.coords, {
-      color: "#ffffff", weight: trajectoryWeight + 5, opacity: 0.45, interactive: false
+      renderer: editCanvas, pane: "editPane", color: "#ffffff", weight: trajectoryWeight + 5, opacity: 0.45, interactive: false
     }));
   }
   menu.style.display = "flex";
@@ -270,8 +265,6 @@ function setPathTool(tool) {
   map.dragging[pathTool ? "disable" : "enable"]();
   document.getElementById("proximityTooltip").style.display = "none";
   proximityMarker.setOpacity(0);
-  lastRenderedVertexSignature = "";
-  renderPathOnMap();
 }
 
 function cancelStroke() {
@@ -316,8 +309,8 @@ function onToolMove(ev) {
   editOverlayLayer.clearLayers();
   if (line.length < 2) return;
   editOverlayLayer.addLayer(L.polyline(line, stroke.edge
-    ? { color: "#ff2020", weight: trajectoryWeight + 4, opacity: 0.9, interactive: false }
-    : { color: "#ffffff", weight: trajectoryWeight, opacity: 0.95, interactive: false }));
+    ? { renderer: editCanvas, pane: "editPane", color: "#ff2020", weight: trajectoryWeight + 4, opacity: 0.9, interactive: false }
+    : { renderer: editCanvas, pane: "editPane", color: "#ffffff", weight: trajectoryWeight, opacity: 0.95, interactive: false }));
 }
 
 function strokeSlice() {
@@ -359,8 +352,10 @@ function smoothLine(line) {
   return p;
 }
 
-function initPathEditor() {
-  styledPathsLayer = L.layerGroup().addTo(map);
+function initPathEditor(forPaths, forEditing) {
+  pathsCanvas = forPaths;
+  editCanvas = forEditing;
+  pathsLayer = L.layerGroup().addTo(map);
   editOverlayLayer = L.layerGroup().addTo(map);
   map.on("click", onMapClickForPaths);
   map.on("dblclick movestart zoomstart", closePathMenu);
