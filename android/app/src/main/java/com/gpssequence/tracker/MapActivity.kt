@@ -1,5 +1,6 @@
 package com.gpssequence.tracker
 
+import android.graphics.Point
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Bundle
@@ -18,11 +19,13 @@ import com.gpssequence.tracker.map.Fix
 import com.gpssequence.tracker.map.LastWalk
 import com.gpssequence.tracker.map.LocalFirstTileCache
 import com.gpssequence.tracker.map.LocalSatellite
+import com.gpssequence.tracker.map.OfflineLayer
 import com.gpssequence.tracker.map.OfflineMap
 import com.gpssequence.tracker.map.ArrowLayer
 import com.gpssequence.tracker.map.PathGraph
 import com.gpssequence.tracker.map.PathNetwork
 import com.gpssequence.tracker.map.PathStyle
+import com.gpssequence.tracker.map.SatelliteLayer
 import com.gpssequence.tracker.map.VertexLayer
 import com.gpssequence.tracker.network.GpsSyncManager
 import kotlinx.coroutines.Dispatchers
@@ -50,7 +53,6 @@ import org.mapsforge.map.layer.download.tilesource.AbstractTileSource
 import org.mapsforge.map.layer.overlay.Polyline
 import org.mapsforge.map.reader.MapFile
 import org.mapsforge.map.view.InputListener
-import org.mapsforge.map.rendertheme.internal.MapsforgeThemes
 import java.io.File
 import java.net.URL
 import kotlin.math.atan2
@@ -105,7 +107,9 @@ class MapActivity : AppCompatActivity() {
         offlineMap = OfflineMap(this)
 
         val density = resources.displayMetrics.density
-        position = ArrowLayer(AppConfig.ARROW_SIZE_DP * density, AppConfig.PATH_COLOR, 3 * density)
+        position = ArrowLayer(
+            AppConfig.ARROW_SIZE_DP * density, AppConfig.WALK_COLOR, AppConfig.PATH_COLOR, AppConfig.ARROW_BORDER_DP * density
+        )
 
         with(binding.mapView) {
             isClickable = true
@@ -201,23 +205,23 @@ class MapActivity : AppCompatActivity() {
         var credit = getString(R.string.map_credit_offline)
         val cache: TileCache
         val layer: Layer
+        @Suppress("DEPRECATION")
+        val screen = Point().also(windowManager.defaultDisplay::getRealSize)
         if (satellite) {
             // Ogledane ploščice ostanejo na disku, zato znana okolica deluje tudi brez interneta.
             val dir = File(cacheDir, "satellite").apply { mkdirs() }
             val local = LocalSatellite.open(offlineMap.satelliteFile)
             val downloaded = FileSystemTileCache(AppConfig.SATELLITE_CACHE_TILES, dir, AndroidGraphicFactory.INSTANCE, true)
             cache = TwoLevelTileCache(
-                InMemoryTileCache(AndroidUtil.getMinimumCacheSize(this, tileSize, 1.2, 1f)),
+                InMemoryTileCache(AndroidUtil.getMinimumCacheSize(tileSize, AppConfig.TILE_CACHE_MARGIN, screen.x, screen.y)),
                 if (local == null) downloaded else LocalFirstTileCache(local, downloaded, ::hasInternet)
             )
             credit = listOfNotNull(local?.attribution, getString(R.string.map_credit_satellite), getString(R.string.map_credit_roads)).joinToString("\n")
-            layer = TileDownloadLayer(cache, view.model.mapViewPosition, Satellite, AndroidGraphicFactory.INSTANCE)
+            layer = SatelliteLayer(cache, view.model.mapViewPosition, Satellite)
             layer.cacheTimeToLive = AppConfig.SATELLITE_CACHE_TTL_MS
         } else {
-            cache = AndroidUtil.createTileCache(this, "offline", tileSize, 1f, 1.2)
-            layer = AndroidUtil.createTileRendererLayer(
-                cache, view.model.mapViewPosition, MapFile(offlineMap.file), MapsforgeThemes.DEFAULT
-            )
+            cache = AndroidUtil.createTileCache(this, "offline", tileSize, screen.x, screen.y, AppConfig.TILE_CACHE_MARGIN)
+            layer = OfflineLayer(cache, view.model.mapViewPosition, MapFile(offlineMap.file))
         }
         view.layerManager.layers.add(0, layer)
         if (layer is TileDownloadLayer) layer.start()

@@ -50,6 +50,8 @@ object AppConfig {
     const val OFFLINE_MAX_ZOOM = 20
     /** Največje število ploščic v predpomnilniku na disku (okoli 0,1 MB na ploščico). */
     const val SATELLITE_CACHE_TILES = 1500
+    /** Predpomnilnik sličic v pomnilniku glede na zaslon; knjižnica jih riše za 1,2-krat večjega. */
+    const val TILE_CACHE_MARGIN = 1.3
     /** Lokalne slike okrog doma; pripravi jih android/orodja/prenesi_satelit.py. */
     const val SATELLITE_LOCAL_FILE = "satelit.mbtiles"
     const val SATELLITE_CACHE_TTL_MS = 30L * 24 * 3600 * 1000
@@ -86,7 +88,8 @@ object AppConfig {
     /** Ob tako bližnjem neraziskanem križišču gumb vpraša, ali je že raziskano. */
     const val VERTEX_NEAR_M = 25.0
     const val WARNING_SPACING_DP = 110f
-    const val ARROW_SIZE_DP = 10f
+    const val ARROW_SIZE_DP = 8f
+    const val ARROW_BORDER_DP = 2f
     /** Pri počasnejšem gibanju smer iz GPS-a ni zanesljiva, zato ostane zadnja. */
     const val BEARING_MIN_SPEED = 0.6f
     /** Delež nove smeri ob vsaki meritvi; manj pomeni mirnejše obračanje karte. */

@@ -19,9 +19,9 @@ private fun stroke(color: Int, width: Float) = Paint(Paint.ANTI_ALIAS_FLAG).appl
 }
 
 /** Trenutni položaj: puščica v smeri hoje. Platno je že zasukano s karto, zato zadošča azimut. */
-class ArrowLayer(private val size: Float, color: Int, border: Float) : Layer() {
+class ArrowLayer(private val size: Float, color: Int, borderColor: Int, border: Float) : Layer() {
     private val fill = fill(color)
-    private val outline = stroke(0xFFFFFFFF.toInt(), border)
+    private val outline = stroke(borderColor, border)
     private var place: LatLong? = null
     var bearing = 0f
         private set
