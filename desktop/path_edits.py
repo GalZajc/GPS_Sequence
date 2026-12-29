@@ -104,10 +104,10 @@ def _cut(pts, cum, s0, s1):
 
 
 class Network:
-    def __init__(self, graph):
+    def __init__(self, graph, origin=(0.0, 0.0)):
+        """`origin` je izhodišče računanja v metrih, če graf še nima nobenega vozlišča."""
         vs = graph["vertices"]
-        first = next(iter(vs), None) or {"lat": 46.0, "lon": 14.5}
-        self.lat0, self.lon0 = first["lat"], first["lon"]
+        self.lat0, self.lon0 = (vs[0]["lat"], vs[0]["lon"]) if vs else origin
         self.kx = M_PER_DEG * math.cos(math.radians(self.lat0))
         self.pos, self.home, self.marked = {}, set(), set()
         for v in vs:
@@ -490,8 +490,10 @@ def mark_roads(graph, roads):
 
 
 def apply_edits(graph, ops, roads=()):
-    net = Network(mark_roads(graph, roads) if roads else graph)
-    for op in active(ops):
+    current = active(ops)
+    origin = next((op["line"][0] for op in current if op.get("line")), (0.0, 0.0))
+    net = Network(mark_roads(graph, roads) if roads else graph, origin)
+    for op in current:
         net.apply(op)
     net.simplify()
     return {**net.to_graph(graph), "history": history(ops)}

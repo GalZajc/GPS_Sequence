@@ -61,7 +61,6 @@ class PathNetworkTest {
             val x = if (i < seconds / 2) 1.4 * i else 1.4 * (seconds - i)
             Fix(20_000_000L + i * 1000L, 46.0 + rnd.nextGaussian() / 111_195.0, 14.0 + x / 77_240.0, acc, 1.4f)
         }
-        // Dom leži na vogalu štirih celic mreže, zato mirovanje štirikrat preseže HUB_MIN_FIXES.
         return PathNetwork().apply { addFixes(rest(-60_000_000L, 60_000)); addFixes(walk) }
     }
 
@@ -71,6 +70,48 @@ class PathNetworkTest {
         val hub = net.hub()!!
         val nearest = net.polylines().flatten().minOf { PathNetwork.distance(it[0], it[1], hub[0], hub[1]) }
         assertTrue("najbliže domu: $nearest m", nearest < 25)
+    }
+
+    /** Dom je kraj z največ časa: GPS doma meri le na 5 minut, v službi pa vsako sekundo. */
+    @Test
+    fun homeIsWhereMostTimeIsSpent() {
+        fun stay(startS: Int, hours: Int, stepS: Int, east: Double) = List(hours * 3600 / stepS) { i ->
+            Fix((startS + i * stepS) * 1000L, 46.0 + rnd.nextGaussian() * 3 / 111_195.0, 14.0 + (east + rnd.nextGaussian() * 3) / 77_240.0, 5f, 0f)
+        }
+        val home = stay(0, 9, 300, 0.0)
+        val work = stay(9 * 3600, 5, 1, 5000.0)
+        val net = PathNetwork().apply { addFixes(home); addFixes(work) }
+        assertEquals(14.0, net.hub()!![1], 10 / 77_240.0)
+        assertTrue(PathNetwork().apply { addFixes(stay(0, 2, 1, 0.0)) }.hub() == null)
+    }
+
+    /** Šum v stavbi, dodan, še preden je bil dom znan, po ponovnem izračunu izgine. */
+    @Test
+    fun noiseBeforeHomeIsKnownIsRemoved() {
+        val noise = List(120) { i ->
+            Fix(i * 1000L, 46.0, 14.0 + 1.4 * minOf(i, 120 - i) / 77_240.0, 5f, 1.4f)
+        }
+        val stay = rest(200_000L, 20_000)
+        val net = PathNetwork().apply { addFixes(noise) }
+        assertTrue(net.polylines().isNotEmpty() && !net.homeMoved())
+        net.addFixes(stay)
+        assertTrue(net.homeMoved())
+        val again = net.restarted().apply { addFixes(noise); addFixes(stay) }
+        assertTrue(again.polylines().isEmpty() && !again.homeMoved())
+        assertEquals(net.hub()!![0], again.hub()!![0], 1e-9)
+    }
+
+    /** Šum ob domu nekaj ur pred odhodom ni del sprehoda. */
+    @Test
+    fun noiseHoursBeforeDepartureIsNotJoined() {
+        fun east(startS: Int, from: Double, to: Double, north: Double) = List((abs(to - from) / 1.4).toInt()) { i ->
+            Fix((startS + i) * 1000L, 46.0 + north / 111_195.0, 14.0 + (from + (if (to > from) 1.4 else -1.4) * i) / 77_240.0, 4f, 1.4f)
+        }
+        val net = PathNetwork().apply {
+            addFixes(rest(-60_000_000L, 60_000))
+            addFixes(east(0, -45.0, 45.0, 30.0) + east(20_000, 0.0, 400.0, 0.0))
+        }
+        assertTrue(net.polylines().flatten().all { abs(it[0] - 46.0) * 111_195 < 8 })
     }
 
     @Test

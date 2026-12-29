@@ -136,11 +136,13 @@ class PathGraph(val lat0: Double, val lon0: Double) {
 
     private fun removeSpurs(minSpur: Double): Boolean {
         val deg = degrees()
-        return edges.removeAll { e ->
-            val du = deg.getValue(e.u)
-            val dv = deg.getValue(e.v)
-            e.length < minSpur && (du == 1 && dv > 2 && e.u !in home || dv == 1 && du > 2 && e.v !in home)
+        fun spur(e: Edge, end: Int, other: Int): Boolean {
+            if (deg.getValue(end) != 1 || deg.getValue(other) <= 2 || end in home) return false
+            val p = pos.getValue(end)
+            val byHome = home.any { val h = pos.getValue(it); hypot(p[0] - h[0], p[1] - h[1]) <= PathNetwork.HUB_RADIUS_M }
+            return e.length < if (byHome) HUB_SPUR_M else minSpur
         }
+        return edges.removeAll { spur(it, it.u, it.v) || spur(it, it.v, it.u) }
     }
 
     private fun removeSliver(): Boolean {
@@ -205,6 +207,8 @@ class PathGraph(val lat0: Double, val lon0: Double) {
 
     companion object {
         const val M_PER_DEG = 111_194.93
+        /** Do te dolžine se odstrani slepa pot, ki se konča ob domu: GPS je bil ob odhodu zamaknjen. */
+        const val HUB_SPUR_M = 110.0
         const val SLIVER_SHORT_M = 70.0
         const val SLIVER_LONG_M = 380.0
         const val SLIVER_WIDTH_M = 12.0

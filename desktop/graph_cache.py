@@ -8,7 +8,7 @@ import os
 
 from path_network import build_graph
 
-CACHE_VERSION = 9
+CACHE_VERSION = 11
 CACHE_ENTRIES = 15
 
 

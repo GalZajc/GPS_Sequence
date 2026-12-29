@@ -429,8 +429,8 @@ window.addEventListener("DOMContentLoaded", () => {
    ========================================================== */
 function initMap() {
   map = L.map("map", {
-    center: [0, 0],
-    zoom: 16,
+    center: [0, 0],   // ves svet, dokler se ne naložijo meritve
+    zoom: 2,
     zoomControl: false,
     doubleClickZoom: false,
     preferCanvas: true
@@ -670,7 +670,7 @@ async function loadTrackList() {
 /** Razbere dvojiški odgovor /api/walk; oblika je opisana v walk_store.py. */
 function parseWalk(buffer) {
   const headerLength = new DataView(buffer).getUint32(0, true);
-  const { n, total, t_min, t_max, starts } = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 4, headerLength)));
+  const { n, total, t_min, t_max, starts, place } = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 4, headerLength)));
   let at = 4 + headerLength;
   const column = Type => {
     const values = new Type(buffer, at, n);
@@ -680,7 +680,7 @@ function parseWalk(buffer) {
   const isStart = new Uint8Array(n);
   starts.forEach(i => { isStart[i] = 1; });
   return {
-    n, total, tMin: t_min, tMax: t_max, isStart,
+    n, total, tMin: t_min, tMax: t_max, isStart, place,
     t: column(Float64Array),
     lat: column(Int32Array), lon: column(Int32Array),
     slat: column(Int32Array), slon: column(Int32Array),
@@ -772,7 +772,10 @@ function showLatestWalk() {
 }
 
 function fitBoundsToTrack() {
-  if (!hasWalk()) return;
+  if (!hasWalk()) {
+    if (walk && walk.place) map.setView(walk.place, 16);   // brez sprehodov pokaži dom oziroma zadnji položaj
+    return;
+  }
   let a = walkIndex(tStart), b = walkIndex(tEnd + 1);
   if (a >= b) { a = 0; b = walk.n; }
   let south = Infinity, north = -Infinity, west = Infinity, east = -Infinity;

@@ -6,16 +6,13 @@ za zemljevid v telefonu. Dom je mesto, kjer je telefon največ miroval (iz zadnj
 Prenos na telefon (USB razhroščevanje vklopljeno):
   adb push satelit.mbtiles /sdcard/Android/data/com.gpssequence.tracker/files/maps/satelit.mbtiles
 """
-import glob
 import io
-import json
 import math
 import os
 import sqlite3
 import sys
 import time
 import urllib.request
-from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
 from PIL import Image
@@ -25,8 +22,6 @@ RADIUS_M = 5000
 ZOOM_MAX = 18            # 18 = okoli 0,4 m na piko
 ZOOM_MIN = 10
 JPEG_QUALITY = 80
-TRACKS_DIR = r"G:\Moj disk\gps_tracks"
-TRACK_FILES = 8          # iz koliko zadnjih datotek se določi dom
 CENTER = None            # npr. (46.05, 14.50); None = samodejno
 BLOCK = 8                # ena zahteva pokrije BLOCK x BLOCK ploščic
 PARALLEL = 3
@@ -40,17 +35,13 @@ WORLD = 2 * math.pi * 6378137.0
 
 
 def find_home():
-    cells = Counter()
-    for path in sorted(glob.glob(os.path.join(TRACKS_DIR, "*.jsonl")))[-TRACK_FILES:]:
-        with open(path, encoding="utf-8") as f:
-            for line in f:
-                try:
-                    p = json.loads(line)
-                    cells[(round(p["lat"] / 0.00025), round(p["lon"] / 0.00035))] += 1
-                except (ValueError, KeyError):
-                    pass
-    (a, b), _ = cells.most_common(1)[0]
-    return a * 0.00025, b * 0.00035
+    """Kraj, kjer telefon preživi največ časa, kot ga določi pregledovalnik (desktop/walk_store.py)."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "desktop"))
+    from server import WALKS
+    home = WALKS.hub()
+    if home is None:
+        sys.exit("Dom še ni znan: meritev je premalo. Vpiši CENTER ali poskusi pozneje.")
+    return float(home[0]), float(home[1])
 
 
 def tile_xy(lat, lon, z):

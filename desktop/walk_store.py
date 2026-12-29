@@ -31,19 +31,21 @@ LINK_MAX_M = 300.0
 LINK_WINDOW_S = 20.0          # iz toliko sekund pred luknjo in po njej se oceni hitrost
 LINK_MISS = 0.6               # največji zgrešek glede na dolžino luknje
 LINK_ACCURACY = 0.5           # največja vsota natančnosti obeh robov glede na dolžino luknje
-# Dom (kjer je telefon največ): znotraj kroga šum riše lažne sprehode, zato šteje šele dovolj dolg izlet.
+# Dom je kraj, kjer telefon preživi največ časa; zanj ni treba ničesar nastaviti. Znotraj kroga šum riše lažne sprehode, zato šteje šele dovolj dolg izlet.
 HUB_CELL_M = 25.0
-HUB_MIN_FIXES = 10_000
+HUB_MIN_TIME_S = 3 * 3600.0
+HUB_MAX_GAP_S = 12 * 3600.0   # premor brez meritev šteje do te meje, če se konča tam, kjer se je začel
+HUB_CANDIDATES = 50
 HUB_RADIUS_M = 50.0
 HUB_ARRIVAL_M = 8.0
+HUB_MAX_PAUSE_S = 120.0       # po daljšem premoru pri domu odhod ali prihod ni več del istega sprehoda
 HUB_MIN_EXCURSION_M = 110.0
 HUB_SHORT_EXCURSION_M = 250.0
 HUB_SHORT_MAX_ACCURACY_M = 6.0
 LAT_CELL = HUB_CELL_M / M_PER_DEG
-LON_CELL = LAT_CELL / np.cos(np.radians(46.0))   # celice morajo biti v vseh datotekah iste
 
 CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".walk_cache")
-CACHE_VERSION = 2
+CACHE_VERSION = 3
 COLUMNS = ("t", "lat", "lon", "alt", "acc", "spd")
 
 
@@ -108,17 +110,37 @@ def segment_starts(t, lat, lon, acc):
     return np.array([0] + [i + 1 for i in jumps if not bridgeable(t / 1000, x, y, acc, i)], dtype=np.int64)
 
 
+def dwell_seconds(t, lat, lon):
+    """Koliko sekund je telefon ostal pri vsaki točki do naslednje (`t` v ms); zadnja dobi 0."""
+    if len(t) < 2:
+        return np.zeros(len(t))
+    dt = np.diff(t) / 1000
+    d = np.hypot(np.diff(lat), np.diff(lon) * np.cos(np.radians(lat[:-1]))) * M_PER_DEG
+    return np.r_[np.minimum(dt, np.where(d <= HUB_RADIUS_M, HUB_MAX_GAP_S, GAP_S)), 0.0]
+
+
+def dwell_cells(lat, lon, seconds):
+    """Vrstice [lat, lon, sekunde] s središči zasedenih celic; mreža je v vseh datotekah ista in velja povsod po svetu."""
+    row = np.floor(lat / LAT_CELL)
+    lon_cell = LAT_CELL / np.maximum(np.cos(np.radians((row + 0.5) * LAT_CELL)), 1e-3)
+    keys, group = np.unique(np.column_stack([row, np.floor(lon / lon_cell)]), axis=0, return_inverse=True)
+    row = keys[:, 0] + 0.5
+    lon_cell = LAT_CELL / np.maximum(np.cos(np.radians(row * LAT_CELL)), 1e-3)
+    return np.column_stack([row * LAT_CELL, (keys[:, 1] + 0.5) * lon_cell, np.bincount(group.ravel(), seconds, len(keys))])
+
+
 def find_hub(cells):
-    """Središče najbolj obiskane celice ali None; `cells` so vrstice [celica_lat, celica_lon, število]."""
-    if not len(cells):
-        return None
-    keys, group = np.unique(cells[:, :2], axis=0, return_inverse=True)
-    counts = np.bincount(group.ravel(), cells[:, 2])
-    best = np.argmax(counts)
-    return ((keys[best] + 0.5) * [LAT_CELL, LON_CELL]) if counts[best] >= HUB_MIN_FIXES else None
+    """Kraj, kjer je telefon v krogu HUB_RADIUS_M preživel največ časa, ali None, dokler ga ni vsaj HUB_MIN_TIME_S."""
+    best, hub = HUB_MIN_TIME_S, None
+    for lat, lon, _ in cells[np.argsort(-cells[:, 2], kind="stable")[:HUB_CANDIDATES]]:
+        near = np.hypot(cells[:, 0] - lat, (cells[:, 1] - lon) * np.cos(np.radians(lat))) * M_PER_DEG <= HUB_RADIUS_M
+        total = cells[near, 2].sum()
+        if total > best:
+            best, hub = total, cells[near, 2] @ cells[near, :2] / total
+    return hub
 
 
-def excursions(lat, lon, acc, starts, hub):
+def excursions(t, lat, lon, acc, starts, hub):
     """Odseki [začetek, konec), ki sežejo dovolj daleč od doma, z neposrednim odhodom in prihodom."""
     kx = M_PER_DEG * np.cos(np.radians(hub[0]))
     d = np.hypot((lat - hub[0]) * M_PER_DEG, (lon - hub[1]) * kx)
@@ -134,7 +156,11 @@ def excursions(lat, lon, acc, starts, hub):
                 continue
             next_start = a + away[2 * k + 2] if 2 * k + 2 < len(away) else b
             # Do prve točke, ki je domu skoraj najbližje; tavanje pri domu se izpusti.
-            before, after = d[previous_end:i][::-1], d[end:next_start]
+            pause = np.diff(t[previous_end:next_start]) > HUB_MAX_PAUSE_S * 1000
+            breaks = previous_end + 1 + np.flatnonzero(pause)
+            earliest = max(breaks[breaks <= i], default=previous_end)
+            latest = min(breaks[breaks >= end], default=next_start)
+            before, after = d[earliest:i][::-1], d[end:latest]
             first = i - 1 - np.argmax(before <= before.min() + HUB_ARRIVAL_M) if len(before) else i
             last = end + np.argmax(after <= after.min() + HUB_ARRIVAL_M) + 1 if len(after) else end
             out.append((first, last))
@@ -167,10 +193,11 @@ def smooth(t, lat, lon, starts):
 
 
 class WalkStore:
-    """`parse` prebere datoteko meritev in vrne seznam veljavnih točk."""
+    """`parse` prebere datoteko meritev in vrne seznam veljavnih točk, `all_paths` pa vrne vse datoteke, iz katerih se določi dom."""
 
-    def __init__(self, parse):
+    def __init__(self, parse, all_paths):
         self.parse = parse
+        self.all_paths = all_paths
         self.lock = threading.Lock()
         self.files = {}     # pot: (podpis, podatki)
         self.packed = {}    # izbor datotek: (podpisi, odgovor)
@@ -211,12 +238,12 @@ class WalkStore:
         _, first = np.unique(times, return_index=True)
         first = first[c["acc"][first] <= MAX_ACCURACY_M]
         c = {k: v[first] for k, v in c.items()}
-        cells, seen = np.unique(np.floor(np.column_stack([c["lat"] / LAT_CELL, c["lon"] / LON_CELL])),
-                                axis=0, return_counts=True)
+        cells = dwell_cells(c["lat"], c["lon"], dwell_seconds(c["t"], c["lat"], c["lon"]))
+        ends = np.array([[c[k][i] for k in ("t", "lat", "lon")] for i in (0, -1)]) if len(first) else np.zeros((0, 3))
         mask = moving_mask(c["t"] / 1000, c["lat"], c["lon"], c["spd"])
         span = [times.min(), times.max()] if len(times) else [0, 0]
         return {**{k: v[mask] for k, v in c.items()}, "span": np.array(span),
-                "cells": np.column_stack([cells, seen]), "count": np.array(len(np.unique(times)))}
+                "cells": cells, "ends": ends, "count": np.array(len(np.unique(times)))}
 
     def spans(self, paths):
         """Časovni razpon vsake datoteke, da se za izvoz ne berejo vse."""
@@ -230,37 +257,54 @@ class WalkStore:
         """
         with self.lock:
             loaded = [self._file(p) for p in paths]
-            key = json.dumps([list(paths), [k for k, _ in loaded]])
+            hub = self._hub()
+            key = json.dumps([list(paths), [k for k, _ in loaded], None if hub is None else hub.tolist()])
             name = "|".join(paths)
             if name not in self.packed or self.packed[name][0] != key:
-                self.packed = {name: (key, self._pack([d for _, d in loaded]))}
+                self.packed = {name: (key, self._pack([d for _, d in loaded], hub))}
             return self.packed[name][1]
 
     def walks(self, paths):
         """Sprehodi po času kot slovarji stolpcev COLUMNS in dom kot (lat, lon) ali None; vhod za path_network.py."""
         with self.lock:
-            files = [self._file(p)[1] for p in paths]
-        c, starts, hub = self._walks(files)
+            hub = self._hub()
+            c, starts = self._walks([self._file(p)[1] for p in paths], hub)
         return [{k: v[a:b] for k, v in c.items()} for a, b in zip(starts, np.r_[starts[1:], len(c["t"])])], hub
 
+    def hub(self):
+        """Dom kot (lat, lon) ali None, če še ni znan."""
+        with self.lock:
+            return self._hub()
+
+    def _hub(self):
+        files = [d for d in (self._file(p)[1] for p in self.all_paths()) if len(d["ends"])]
+        if not files:
+            return None
+        # Čas med koncem ene in začetkom naslednje datoteke, na primer noč doma.
+        files.sort(key=lambda d: d["ends"][0, 0])
+        t, lat, lon = np.vstack([d["ends"] for d in files]).T
+        between = dwell_seconds(t, lat, lon)
+        between[::2] = 0
+        cells = np.vstack([d["cells"] for d in files] + [np.column_stack([lat, lon, np.maximum(between, 0)])])
+        return find_hub(dwell_cells(*cells.T))
+
     @staticmethod
-    def _walks(files):
-        """Združene točke gibanja brez šuma okrog doma, začetki sprehodov in dom."""
+    def _walks(files, hub):
+        """Združene točke gibanja brez šuma okrog doma in začetki sprehodov."""
         files = [d for d in files if d["count"] > 0]
         c = {k: np.concatenate([d[k] for d in files] or [np.zeros(0)]) for k in COLUMNS}
         _, order = np.unique(c["t"], return_index=True)
         c = {k: v[order] for k, v in c.items()}
         starts = segment_starts(c["t"], c["lat"], c["lon"], c["acc"])
-        hub = find_hub(np.concatenate([d["cells"] for d in files])) if files else None
         if hub is not None and len(order):
-            parts = [part for part in excursions(c["lat"], c["lon"], c["acc"], starts, hub) if part[1] - part[0] > 1]
+            parts = [part for part in excursions(c["t"], c["lat"], c["lon"], c["acc"], starts, hub) if part[1] - part[0] > 1]
             c = {k: np.concatenate([v[a:b] for a, b in parts] or [v[:0]]) for k, v in c.items()}
             starts = np.cumsum([0] + [b - a for a, b in parts])[:-1]
-        return c, np.asarray(starts, dtype=np.int64), hub
+        return c, np.asarray(starts, dtype=np.int64)
 
     @staticmethod
-    def _pack(files):
-        c, starts, _ = WalkStore._walks(files)
+    def _pack(files, hub):
+        c, starts = WalkStore._walks(files, hub)
         s_lat, s_lon = smooth(c["t"] / 1000, c["lat"], c["lon"], starts)
         header = json.dumps({
             "n": len(c["t"]),
@@ -268,6 +312,7 @@ class WalkStore:
             "t_min": min((d["span"][0] for d in files), default=0),
             "t_max": max((d["span"][1] for d in files), default=0),
             "starts": starts.tolist(),
+            "place": hub.tolist() if hub is not None else max((d["ends"][-1].tolist() for d in files if len(d["ends"])), default=[None])[1:] or None,
         }).encode()
         header += b" " * (-(len(header) + 4) % 8)   # stolpci float64 morajo biti poravnani
         degrees = [np.round(v * 1e7).astype("<i4").tobytes() for v in (c["lat"], c["lon"], s_lat, s_lon)]

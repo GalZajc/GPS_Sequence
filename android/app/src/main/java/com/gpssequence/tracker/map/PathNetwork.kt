@@ -49,17 +49,22 @@ class PathNetwork {
         /** Hitrost, izmerjena po Dopplerju, mora pojasniti vsaj tolikšen delež poti. Skoki položaja ob
          *  slabem signalu (npr. v stavbi) imajo hitrost blizu 0; pri pravi hoji je delež okoli 0,9. */
         const val MIN_SPEED_CONSISTENCY = 0.4
-        /** Kjer telefon največ miruje (dom), šum riše lažne kratke sprehode: izlet zato šteje šele, če seže
+        /** Dom je kraj, kjer telefon preživi največ časa; ni ga treba nastaviti. Tam šum riše lažne kratke sprehode: izlet zato šteje šele, če seže
          *  dlje od HUB_MIN_EXCURSION_M, znotraj HUB_RADIUS_M pa se nariše samo neposreden odhod in prihod. */
         const val HUB_CELL_M = 25.0
-        const val HUB_MIN_FIXES = 10_000
+        const val HUB_MIN_TIME_S = 3 * 3600.0
+        /** Premor brez meritev šteje do te meje, če se konča tam, kjer se je začel. */
+        const val HUB_MAX_GAP_S = 12 * 3600.0
+        const val HUB_CANDIDATES = 50
         const val HUB_RADIUS_M = 50.0
         const val HUB_ARRIVAL_M = 8.0
+        /** Po daljšem premoru pri domu odhod ali prihod ni več del istega sprehoda. */
+        const val HUB_MAX_PAUSE_S = 120
         const val HUB_MIN_EXCURSION_M = 110.0
         /** Kratek izlet mora biti izmerjen natančneje, ker ga lahko posnema odboj signala v stavbi. */
         const val HUB_SHORT_EXCURSION_M = 250.0
         const val HUB_SHORT_MAX_ACCURACY_M = 6f
-        private const val VERSION = 5
+        private const val VERSION = 6
         private const val M_PER_DEG = 111_194.93
 
         /** Odseki [začetek, konec), v katerih se telefon res premika (brez šuma pri mirovanju). */
@@ -159,7 +164,9 @@ class PathNetwork {
                     lastId = d.readLong(); lat0 = d.readDouble(); lon0 = d.readDouble()
                     repeat(d.readInt()) { addNode(d.readDouble(), d.readDouble(), d.readInt(), d.readFloat()) }
                     repeat(d.readInt()) { link(d.readInt(), d.readInt()) }
-                    repeat(d.readInt()) { dwell[d.readLong()] = d.readInt() }
+                    repeat(d.readInt()) { dwell[d.readLong()] = d.readDouble() }
+                    lastT = d.readLong(); lastX = d.readDouble(); lastY = d.readDouble()
+                    filterHub = d.readDouble() to d.readDouble()
                 }
             }
         } catch (e: java.io.IOException) {
@@ -178,8 +185,13 @@ class PathNetwork {
     private val speed = ArrayList<Float>()
     private val links = ArrayList<LinkedHashSet<Int>>()
     private val grid = HashMap<Long, MutableList<Int>>()
-    /** Število meritev v celicah HUB_CELL_M. */
-    private val dwell = HashMap<Long, Int>()
+    /** Sekunde, preživete v celicah HUB_CELL_M, in zadnja upoštevana meritev. */
+    private val dwell = HashMap<Long, Double>()
+    private var lastT = Long.MIN_VALUE
+    private var lastX = 0.0
+    private var lastY = 0.0
+    /** Dom, s katerim so bili izločeni lažni sprehodi v mreži; NaN, če takrat še ni bil znan. */
+    private var filterHub = Double.NaN to Double.NaN
 
     private val kx get() = M_PER_DEG * cos(Math.toRadians(lat0))
     private fun cell(v: Double) = floor(v / MERGE_RADIUS_M).toInt()
@@ -194,9 +206,36 @@ class PathNetwork {
             d.writeInt(links.indices.sumOf { i -> links[i].count { it > i } })
             for (i in links.indices) for (j in links[i]) if (j > i) { d.writeInt(i); d.writeInt(j) }
             d.writeInt(dwell.size)
-            for ((cell, count) in dwell) { d.writeLong(cell); d.writeInt(count) }
+            for ((cell, seconds) in dwell) { d.writeLong(cell); d.writeDouble(seconds) }
+            d.writeLong(lastT); d.writeDouble(lastX); d.writeDouble(lastY)
+            d.writeDouble(filterHub.first); d.writeDouble(filterHub.second)
         }
         Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+    }
+
+    /** Ali je dom zdaj drugje (ali prvič znan) kot takrat, ko so bili sprehodi dodani v mrežo. */
+    fun homeMoved(): Boolean {
+        val (x, y) = hubXY() ?: return false
+        return nx.isNotEmpty() && !(hypot(x - filterHub.first, y - filterHub.second) <= HUB_RADIUS_M)
+    }
+
+    /** Prazna mreža, ki že pozna dom; iste meritve ji je treba dodati znova od začetka. */
+    fun restarted() = PathNetwork().also {
+        it.lat0 = lat0; it.lon0 = lon0; it.dwell.putAll(dwell)
+        it.lastT = lastT; it.lastX = lastX; it.lastY = lastY
+    }
+
+    /** Prišteje čas med meritvami; že upoštevane preskoči, zato se ob ponovnem izračunu ne šteje dvakrat. */
+    private fun countDwell(f: List<Fix>, x: DoubleArray, y: DoubleArray) {
+        for (i in f.indices) {
+            if (f[i].t <= lastT) continue
+            if (lastT != Long.MIN_VALUE) {
+                val stayed = hypot(x[i] - lastX, y[i] - lastY) <= HUB_RADIUS_M
+                val cell = key(floor(lastX / HUB_CELL_M).toInt(), floor(lastY / HUB_CELL_M).toInt())
+                dwell.merge(cell, minOf((f[i].t - lastT) / 1000.0, if (stayed) HUB_MAX_GAP_S else GAP_S), Double::plus)
+            }
+            lastT = f[i].t; lastX = x[i]; lastY = y[i]
+        }
     }
 
     fun addFixes(all: List<Fix>) {
@@ -205,10 +244,9 @@ class PathNetwork {
         if (lat0.isNaN()) { lat0 = f[0].lat; lon0 = f[0].lon }
         val x = DoubleArray(f.size) { (f[it].lon - lon0) * kx }
         val y = DoubleArray(f.size) { (f[it].lat - lat0) * M_PER_DEG }
-        for (i in f.indices) {
-            dwell.merge(key(floor(x[i] / HUB_CELL_M).toInt(), floor(y[i] / HUB_CELL_M).toInt()), 1, Int::plus)
-        }
+        countDwell(f, x, y)
         val hub = hubXY()
+        if (nx.isEmpty()) filterHub = hub ?: (Double.NaN to Double.NaN)
         val (hubX, hubY) = hub ?: (0.0 to 0.0)
 
         // Kratka prekinitev (postanek, izguba signala) ne razreže sprehoda na nepovezane kose.
@@ -239,7 +277,7 @@ class PathNetwork {
             val farthest = (i until end).maxOf { d[it] }
             val accuracy = (i until end).map { f[trip[it]].acc }.sorted()[(end - i) / 2]
             if (farthest >= HUB_SHORT_EXCURSION_M || farthest >= HUB_MIN_EXCURSION_M && accuracy <= HUB_SHORT_MAX_ACCURACY_M) {
-                out.add(trip.subList(approach(d, i, -1), approach(d, end - 1, 1) + 1))
+                out.add(trip.subList(approach(f, trip, d, i, -1), approach(f, trip, d, end - 1, 1) + 1))
             }
             i = end
         }
@@ -266,21 +304,33 @@ class PathNetwork {
     }
 
     /** Od roba domačega kroga do prve točke, ki je domu skoraj najbližje; tavanje pri domu se izpusti. */
-    private fun approach(d: DoubleArray, edge: Int, step: Int): Int {
+    private fun approach(f: List<Fix>, trip: List<Int>, d: DoubleArray, edge: Int, step: Int): Int {
         var closest = d[edge]
         var k = edge + step
-        while (k in d.indices && d[k] <= HUB_RADIUS_M) { closest = minOf(closest, d[k]); k += step }
+        fun paused(k: Int) = abs(f[trip[k]].t - f[trip[k - step]].t) > HUB_MAX_PAUSE_S * 1000L
+        while (k in d.indices && d[k] <= HUB_RADIUS_M && !paused(k)) { closest = minOf(closest, d[k]); k += step }
         k = edge
         while (d[k] > closest + HUB_ARRIVAL_M) k += step
         return k
     }
 
-    private fun hubXY(): Pair<Double, Double>? =
-        dwell.maxByOrNull { it.value }?.takeIf { it.value >= HUB_MIN_FIXES }?.key?.let {
-            ((it shr 32).toInt() + 0.5) * HUB_CELL_M to (it.toInt() + 0.5) * HUB_CELL_M
+    private fun hubXY(): Pair<Double, Double>? {
+        fun cx(key: Long) = ((key shr 32).toInt() + 0.5) * HUB_CELL_M
+        fun cy(key: Long) = (key.toInt() + 0.5) * HUB_CELL_M
+        var best = HUB_MIN_TIME_S
+        var hub: Pair<Double, Double>? = null
+        for (candidate in dwell.entries.sortedByDescending { it.value }.take(HUB_CANDIDATES)) {
+            var total = 0.0; var sumX = 0.0; var sumY = 0.0
+            for ((k, seconds) in dwell) {
+                if (hypot(cx(k) - cx(candidate.key), cy(k) - cy(candidate.key)) > HUB_RADIUS_M) continue
+                total += seconds; sumX += seconds * cx(k); sumY += seconds * cy(k)
+            }
+            if (total > best) { best = total; hub = sumX / total to sumY / total }
         }
+        return hub
+    }
 
-    /** Mesto najdaljšega mirovanja kot [lat, lon] ali null, če še ni znano. */
+    /** Kraj, kjer telefon preživi največ časa, kot [lat, lon] ali null, če še ni znano. */
     fun hub(): DoubleArray? = hubXY()?.let { (x, y) -> doubleArrayOf(lat0 + y / M_PER_DEG, lon0 + x / kx) }
 
     private fun addTrip(f: List<Fix>, rawX: DoubleArray, rawY: DoubleArray, trip: List<Int>) {

@@ -65,8 +65,8 @@ def signature(tracks_dir, filename):
     return json.dumps([[n, st.st_size, st.st_mtime_ns] for n, st in stats])
 
 def valid_points(path):
-    """Meritve iz datoteke brez nekdanjih testnih točk v Ljubljani."""
-    return [p for p in parse_lines(path) if p.get("time_ms") and abs(p.get("lat", 0.0) - 46.056946) > 0.001]
+    """Meritve iz datoteke, ki imajo čas in položaj."""
+    return [p for p in parse_lines(path) if p.get("time_ms") and p.get("lat") is not None and p.get("lon") is not None]
 
 def parse_lines(path):
     """Točke iz datoteke JSONL. Cela datoteka se razčleni naenkrat, po vrsticah le, če je katera pokvarjena."""
@@ -121,7 +121,7 @@ class GraphStore:
         return apply_edits(marked, read_ops(get_edits_dir()))
 
 STORE = GraphStore()
-WALKS = WalkStore(valid_points)
+WALKS = WalkStore(valid_points, lambda: [os.path.join(get_tracks_dir(), n) for n in track_files(get_tracks_dir())])
 
 class GpsViewerHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):

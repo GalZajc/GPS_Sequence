@@ -38,7 +38,7 @@ class PathStore(context: Context) {
 
     /** Doda sprehode, končane pred [beforeMs], in vrne mrežo ter ali se je spremenila. */
     suspend fun update(beforeMs: Long, onProgress: suspend (Int) -> Unit = {}): Pair<PathNetwork, Boolean> = lock.withLock {
-        val network = load() ?: PathNetwork()
+        var network = load() ?: PathNetwork()
         val lastDbId = db.getLastPoint()?.id ?: 0L
         var changed = false
         while (true) {
@@ -51,6 +51,19 @@ class PathStore(context: Context) {
             if (points.size < AppConfig.PATH_CHUNK_POINTS) break
             network.save(file)
             onProgress((100 * network.lastId / lastDbId).toInt())
+        }
+        // Ko je dom prvič znan ali se preseliš, se sprehodi preračunajo, da v mreži ne ostane šum iz stavbe.
+        if (changed && network.homeMoved()) {
+            val end = network.lastId
+            network = network.restarted()
+            while (network.lastId < end) {
+                currentCoroutineContext().ensureActive()
+                val points = db.getPointsAfterId(network.lastId, beforeMs, AppConfig.PATH_CHUNK_POINTS)
+                if (points.isEmpty()) break
+                network.addFixes(points.map { it.toFix() })
+                network.lastId = points.last().id
+                onProgress((100 * network.lastId / lastDbId).toInt())
+            }
         }
         if (changed) network.save(file)
         network to changed

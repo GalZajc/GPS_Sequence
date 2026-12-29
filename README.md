@@ -43,6 +43,7 @@ The entire suite (both the **Desktop Satellite Viewer** and the **Android Tracke
   - **Follow Mode (`Shift + Enter`)**: Keeps the active vehicle position centered on the map.
   - **Heading Mode (`Ctrl + Shift + Enter`)**: Smoothly rotates the satellite map to align with the direction of travel. Features an automatic noise threshold filter to prevent map jitter during stationary stops.
 - **Same Map as on the Phone**: the usual paths and junctions (dark blue) are always visible, whatever time range is selected. The time range selects only the light blue track drawn over them, slightly smoothed and without standstills.
+- **Finds Home by Itself**: home is the place where the phone spends the most time, anywhere in the world; nothing has to be entered. It is known after 3 hours in one place. GPS noise around it is then left out of the paths, and the paths are recomputed if you move.
 - **Path Editing** (raw measurements are never changed):
   - Click a path for its menu: blue (usual), green, yellow, orange and red (off path, from very easy to very hard), red with a warning sign (dangerous), dashed (walkable only part of the year), a violet dot (an unexplored path branches off here) and delete.
   - Pencil (`R`) draws a missing connection, eraser (`E`) removes part of a path; junctions are added and removed accordingly. `Ctrl+Z` / `Ctrl+Y` undo and redo.
@@ -162,7 +163,7 @@ Only 12 % of the points so far fall within the kept intervals. The GPS pause dur
 Before implementing B:
 
 - The averaged position is not free of error. GPS errors last for minutes to hours, so they do not average out: averages of standstills at home longer than about half an hour are typically 5 m apart from their common centre (10 % are more than 14 m away), compared with a scatter of about 15 m for single points.
-- Home is recognised by the number of points recorded there (`HUB_MIN_FIXES` in `walk_store.py` and `PathNetwork.kt`), so those counts must use `n`.
+- Home is recognised by the time spent there, not by the number of points, so merging standstills does not affect it.
 - Movements that the interval criterion misses, such as very short or slow walks near home, would be lost for good. Keep a copy of the original files.
 - Merge only completed days, so that a file is not rewritten while the phone is still adding to it.
 

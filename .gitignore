@@ -34,3 +34,5 @@ desktop.ini
 desktop/popravki/
 desktop/.graph_cache.json
 desktop/.walk_cache/
+# Measurements show where someone lives; they never belong in the repository
+desktop/tracks/

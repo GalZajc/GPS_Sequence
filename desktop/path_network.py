@@ -20,6 +20,7 @@ MIN_ALIGNMENT = 0.6
 MAX_NODE_WEIGHT = 30
 MIN_SPUR_M = 40.0
 HUB_RADIUS_M = 50.0
+HUB_SPUR_M = 110.0          # do te dolžine se odstrani slepa pot, ki se konča ob domu: GPS je bil ob odhodu zamaknjen
 SLIVER_SHORT_M = 70.0
 SLIVER_LONG_M = 380.0
 SLIVER_WIDTH_M = 12.0
@@ -267,9 +268,14 @@ class PathGraph:
 
     def _remove_spurs(self, min_spur):
         deg, before = self.degrees(), len(self.edges)
-        self.edges = [e for e in self.edges if not (
-            (deg[e.u] == 1 and deg[e.v] > 2 and e.u not in self.home
-             or deg[e.v] == 1 and deg[e.u] > 2 and e.v not in self.home) and e.length < min_spur)]
+
+        def spur(e, end, other):
+            if deg[end] != 1 or deg[other] <= 2 or end in self.home:
+                return False
+            by_home = any(math.dist(self.pos[end], self.pos[h]) <= HUB_RADIUS_M for h in self.home)
+            return e.length < (HUB_SPUR_M if by_home else min_spur)
+
+        self.edges = [e for e in self.edges if not (spur(e, e.u, e.v) or spur(e, e.v, e.u))]
         return len(self.edges) < before
 
     def _remove_sliver(self):
