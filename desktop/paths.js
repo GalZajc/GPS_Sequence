@@ -234,13 +234,13 @@ function openPathMenu(hit, ev) {
     if (v.type === "joint") button("trash", t("vertex_delete"), TRASH_SVG, () => editVertex(v.lat, v.lon, "remove"));
   } else {
     const { edge, latlng } = hit;
-    for (const color of ["blue", "green", "yellow", "orange", "red", "danger"]) {
+    for (const color of ["blue", "green", "yellow", "orange", "red", "danger", "gray"]) {
       const hex = PATH_COLORS[color];
       button("swatch", t(`path_${color}`), `<i style="background:${hex}"></i>${color === "danger" ? WARNING_SVG : ""}`,
         () => editEdge(edge, { op: "style", color, dashed: !!edge.dashed }), edge.color === color);
     }
     button("dashed", t("path_dashed"), "<i></i>",
-      () => editEdge(edge, { op: "style", color: edge.color === "gray" ? "blue" : edge.color, dashed: !edge.dashed }), edge.dashed);
+      () => editEdge(edge, { op: "style", color: edge.color, dashed: !edge.dashed }), edge.dashed);
     button("dot normal", t("vertex_add"), "", () => editVertex(...latlng, "node"));
     button("dot open", t("vertex_open_here"), "", () => editVertex(...latlng, "open"));
     button("trash", t("path_delete"), TRASH_SVG, () => editEdge(edge, { op: "erase" }));

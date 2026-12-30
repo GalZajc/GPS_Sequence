@@ -65,7 +65,7 @@ class PathEditsTest {
 
     @Test fun sharedCases() {
         val cases = objects(JSONArray(javaClass.getResource("/path_edits_cases.json")!!.readText()))
-        assertEquals(true, cases.size >= 34)
+        assertEquals(true, cases.size >= 35)
         val failures = cases.mapNotNull { case ->
             runCatching { check(case) }.exceptionOrNull()?.let { "${case.getString("name")}: $it" }
         }

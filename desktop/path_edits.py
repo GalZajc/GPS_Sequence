@@ -43,7 +43,7 @@ ROAD_MIN_RUN_M = 40.0
 ROAD_MIN_SPEED = 6.0     # m/s; kjer si hodil ali kolesaril, pot ni cesta samo za avtomobile
 RESAMPLE_M = 3.5
 
-COLORS = ("blue", "green", "yellow", "orange", "red", "danger")
+COLORS = ("blue", "green", "yellow", "orange", "red", "danger", "gray")
 NORMAL = ("blue", False)
 
 M_PER_DEG = 111_194.93
